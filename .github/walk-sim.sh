@@ -8,6 +8,12 @@ printf '%s\n' "using Xcode for mobile targets"
 device() {
   xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next((d["udid"] for k,v in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if sys.argv[1] in k for d in v if sys.argv[2] in d["name"]),""))' "$1" "$2"
 }
+if [ "$1" = prepare ]; then
+  phone=$(device iOS iPhone)
+  test -n "$phone"
+  xcrun simctl boot "$phone" || true
+  exit
+fi
 if [ "$1" = build ]; then
 phone=$(device iOS iPhone)
 watch=$(device watchOS Apple)
@@ -22,19 +28,32 @@ watch=$(device watchOS Apple)
 app="$RUNNER_TEMP/dw/Build/Products/Debug-iphonesimulator/DogWalk.app"
 id=com.yunxuanwu.dogwalk
 if [ "$1" = phone ]; then
-xcrun simctl boot "$phone" || true
-xcrun simctl bootstatus "$phone" -b >/dev/null
+if [ "$1" = phone ]; then
+  echo "Waiting for iOS"
+  xcrun simctl bootstatus "$phone" -b | tail -8
+  echo "Installing"
+fi
 xcrun simctl install "$phone" "$app"
-xcrun simctl privacy "$phone" grant location "$id"
+xcrun simctl privacy "$phone" grant location "$id" || true
+echo "Installed"
+exit
+fi
+if [ "$1" = record ]; then
 snap() { sleep 5; xcrun simctl io "$phone" screenshot "observations/$1.png"; }
 xcrun simctl launch "$phone" "$id" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
 sleep 6
 snap first
+echo "Initial launch complete"
+exit
+fi
+if [ "$1" = inputs ]; then
+snap() { sleep 7; xcrun simctl io "$phone" screenshot "observations/$1.png"; }
 xcrun simctl openurl "$phone" dogwalk://start
 sleep 5
 xcrun simctl openurl "$phone" dogwalk://pee
 xcrun simctl openurl "$phone" dogwalk://poop
 snap active
+echo "Three user actions sent"
 appdata=$(xcrun simctl get_app_container "$phone" "$id" data)
 if test -f "$appdata/Library/Application Support/active_walk_checkpoint.json"; then echo "active checkpoint present"; fi
 xcrun simctl terminate "$phone" "$id"
@@ -52,7 +71,7 @@ xcrun simctl launch --terminate-running-process "$phone" "$id" --store-demo-fixt
 snap home
 xcrun simctl launch --terminate-running-process "$phone" "$id" --store-demo-fixtures --demo-tab=dogs --demo-dog=puppy
 snap puppy
-xcrun simctl shutdown "$phone"
+xcrun simctl shutdown "$phone" || true
 elif [ "$1" = watch ]; then
   test -n "$watch"
   xcrun simctl boot "$watch" || true
