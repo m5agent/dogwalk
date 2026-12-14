@@ -12,8 +12,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build and exercise iOS and watchOS
-        run: bash .github/walk-sim.sh
+      - name: Build phone, watch and widgets
+        run: bash .github/walk-sim.sh build
+      - name: Check phone recording and storage after two launches
+        run: bash .github/walk-sim.sh phone
+      - name: Launch watch
+        run: bash .github/walk-sim.sh watch
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -486,6 +486,9 @@ struct HealthKitSettingsView: View {
             }
 
             Section("历史补录与隐私边界") {
+                Text("补录的路线、心率等信息会进入散步记录。若希望仅存本机，请先关闭 iCloud 自动同步和 Agent 目录同步，重启应用再补录。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 Button {
                     showHealthKitImport = true
                 } label: {
@@ -614,8 +617,8 @@ struct DataAndWalkersSettingsView: View {
                 Text("离线备份与导入")
             } footer: {
                 Text(includeBackupMedia
-                     ? "备份包含档案、路线、记录、照片与设置，请妥善保管。大备份自动分卷，每卷不超过 128 MiB。"
-                     : "无图备份不包含照片和头像。请另存原图，导出不会删除本机照片。")
+                     ? "备份未加密，可能含精确路线、健康数据和照片，请妥善保管。大备份自动分卷，每卷不超过 128 MiB。"
+                     : "无图备份仍可能含精确路线和健康数据，文件未加密。请另存照片和头像。")
             }
         }
         .navigationTitle("云同步与备份")
@@ -664,7 +667,7 @@ struct PrivacyPolicyView: View {
                     Text("• 出门天气提示（可选）：若开启天气提示，App 仅将常住地或当前位置粗化至约 1.1 公里精度（小数点后 2 位），直接向 Apple WeatherKit 请求实时气温与天气，不经过开发者或第三方广告服务器。关闭开关后不再发起任何天气请求。")
                 }
                 Section("3. Apple 健康（HealthKit）") {
-                    Text("• 仅在你主动授权后读取/写入体能训练、路线与人端心率。所有读取的数据仅保留在本地设备，绝不上传给开发者或用于广告、画像与营销。")
+                    Text("• 仅在你主动授权后读取/写入体能训练、路线与人端心率。补录和手表传回的健康信息可能随散步记录保存在已启用同步的资料库中。")
                 }
                 Section("4. AI 定制与 Agent 开放目录（可选）") {
                     Text("• 你可以通过「复制提示词 → 粘贴纯 JSON」方式借助任意外部 AI 定制界面与布局，App 不直连任何大模型服务器，也不向外部发送你的健康或位置数据；若你手动将内容粘贴给第三方 AI，请自行确认对方隐私政策。")
@@ -713,7 +716,7 @@ struct HealthKitDisclosureView: View {
                 }
                 Section("隐私与数据主权承诺") {
                     Text("• 本 App 不包含任何账号体系、云端后端或第三方统计 SDK。")
-                    Text("• 从 Apple 健康读取的数据仅保存在你自己的设备本地，绝不上传给开发者或任何第三方广告/分析平台。")
+                    Text("• 补录和手表传回的健康信息与散步记录共用资料库。请留意 iCloud 同步和导出设置。")
                 }
             }
             .font(.subheadline)

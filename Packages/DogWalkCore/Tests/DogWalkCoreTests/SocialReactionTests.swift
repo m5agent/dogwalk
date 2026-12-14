@@ -51,4 +51,17 @@ struct SocialReactionTests {
         #expect(old.reaction == nil)
         #expect(SocialReaction.recorded(for: old.type, choice: old.reaction) == .pending)
     }
+
+    @Test("传给旧版手机时留空反应，新版按待确认恢复")
+    func watchCompatibility() throws {
+        enum LegacyChoice: String, Codable { case calm, curious, afraid }
+        struct LegacyEvent: Decodable { let id: UUID; let reaction: LegacyChoice? }
+        let event = WalkEventDTO(type: .social, reaction: .pending)
+        let bytes = try DogWalkJSON.makeEncoder().encode(event.forCompanion)
+        let old = try DogWalkJSON.makeDecoder().decode(LegacyEvent.self, from: bytes)
+        let new = try DogWalkJSON.makeDecoder().decode(WalkEventDTO.self, from: bytes)
+        #expect(old.id == event.id && old.reaction == nil)
+        #expect(SocialReaction.recorded(for: new.type, choice: new.reaction) == .pending)
+        #expect(WalkEventDTO(type: .social, reaction: .curious).forCompanion.reaction == .curious)
+    }
 }
