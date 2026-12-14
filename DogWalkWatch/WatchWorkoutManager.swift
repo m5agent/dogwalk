@@ -270,7 +270,7 @@ final class WatchWorkoutManager: NSObject {
     }
 
     func togglePause() {
-        guard isRecording, !isEnding, pendingFinish == nil else { return }
+        guard isRecording, !isStarting, !isEnding, pendingFinish == nil else { return }
         if isPaused {
             isPaused = false
             resumeDate = Date()
@@ -303,7 +303,7 @@ final class WatchWorkoutManager: NSObject {
         note: String? = nil,
         existingID: UUID? = nil
     ) {
-        guard isRecording, !isEnding, pendingFinish == nil else { return }
+        guard isRecording, !isStarting, !isEnding, pendingFinish == nil else { return }
         if let existingID, events.contains(where: { $0.id == existingID }) {
             return
         }
@@ -332,7 +332,7 @@ final class WatchWorkoutManager: NSObject {
     }
 
     func endWalk(note: String? = nil) async {
-        guard isRecording, !isEnding, let walkID = activeWalkID, let startDate = startDate else { return }
+        guard isRecording, !isStarting, !isEnding, let walkID = activeWalkID, let startDate = startDate else { return }
         isEnding = true
         defer { isEnding = false }
 
@@ -365,7 +365,7 @@ final class WatchWorkoutManager: NSObject {
 
         var hkID: UUID? = nil
         var avgHR: Double? = nil
-        if workoutWriteMode != .localOnly, let session, let builder {
+        if let session, let builder {
             if let avgQty = builder.statistics(for: HKQuantityType(.heartRate))?.averageQuantity() {
                 avgHR = avgQty.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
             } else if heartRateBPM > 0 {
@@ -437,7 +437,7 @@ final class WatchWorkoutManager: NSObject {
     }
 
     func discardWalk() async {
-        guard isRecording, !isEnding else { return }
+        guard isRecording, !isStarting, !isEnding else { return }
         isEnding = true
         defer { isEnding = false }
 
@@ -571,14 +571,17 @@ final class WatchWorkoutManager: NSObject {
 
     /// 若上次录制因崩溃中断且留下有效草稿（>30 秒或带事件），自动封装进待传队列防止数据丢失。
     private func readCheckpoint() -> WatchActiveCheckpoint? {
-        guard let data = try? Data(contentsOf: checkpointURL) else { return nil }
-        return try? DogWalkJSON.makeDecoder().decode(WatchActiveCheckpoint.self, from: data)
+        WalkCheckpoint.load(WatchActiveCheckpoint.self, at: checkpointURL) {
+            showToast("草稿损坏，已单独保留")
+        }
     }
 
     private func recoverInterruptedCheckpointIfNeeded() {
         guard !isRecording, let cp = readCheckpoint() else { return }
         let queued = pendingDirectory.appendingPathComponent("\(cp.walkID.uuidString).dogwalk")
-        if FileManager.default.fileExists(atPath: queued.path) {
+        if let bytes = try? Data(contentsOf: queued),
+           let package = try? DogWalkJSON.makeDecoder().decode(DogWalkTransferEnvelope.self, from: bytes),
+           package.walks.contains(where: { $0.id == cp.walkID }) {
             clearCheckpoint()
             return
         }
@@ -612,7 +615,11 @@ final class WatchWorkoutManager: NSObject {
     private func enqueueTransferToPhone(envelope: DogWalkTransferEnvelope, walkID: UUID) -> Bool {
         let fileURL = pendingDirectory.appendingPathComponent("\(walkID.uuidString).dogwalk")
         do {
-            let data = try DogWalkJSON.makeEncoder(prettyPrinted: false).encode(envelope)
+            var package = envelope
+            for index in package.walks.indices {
+                package.walks[index].events = envelope.walks[index].events.map(\.forCompanion)
+            }
+            let data = try DogWalkJSON.makeEncoder(prettyPrinted: false).encode(package)
             try data.write(to: fileURL, options: .atomic)
         } catch {
             logger.error("Failed to write pending watch package: \(error.localizedDescription, privacy: .public)")
@@ -624,7 +631,9 @@ final class WatchWorkoutManager: NSObject {
 
     func flushPendingTransfers() {
         let files = (try? FileManager.default.contentsOfDirectory(at: pendingDirectory, includingPropertiesForKeys: nil)) ?? []
-        let packages = files.filter { $0.pathExtension == "dogwalk" }
+        let packages = files.filter {
+            $0.pathExtension == "dogwalk" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
         pendingTransferCount = packages.count
         guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
 
@@ -799,7 +808,7 @@ final class WatchWorkoutManager: NSObject {
             dogID: selectedDog.id,
             dogName: selectedDog.name,
             puppyCapMinutes: selectedDog.puppyCapMinutes,
-            events: events
+            events: events.map(\.forCompanion)
         )
         guard let encoded = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(payload) else { return }
 
@@ -812,11 +821,17 @@ final class WatchWorkoutManager: NSObject {
         // 2. 同时在 WCSession 可达时兜底同步（覆盖 .localOnly 无体能会话模式）
         if WCSession.isSupported(), WCSession.default.isReachable {
             WCSession.default.sendMessage(["mirrorPayload": encoded], replyHandler: nil, errorHandler: nil)
+        } else if state == "ended", WCSession.isSupported(), WCSession.default.activationState == .activated {
+            // Discarded local walks have no .dogwalk file to close the iPhone mirror later.
+            let ended = MirrorWalkLivePayload(kind: .watchState, walkID: activeWalkID, state: "ended")
+            if let ack = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(ended) {
+                WCSession.default.transferUserInfo(["endedWalk": ack])
+            }
         }
     }
 
     private func applyRemoteCommand(_ payload: MirrorWalkLivePayload) async {
-        guard isRecording, !isEnding, payload.kind == .phoneCommand, let cmd = payload.command,
+        guard isRecording, !isStarting, !isEnding, payload.kind == .phoneCommand, let cmd = payload.command,
               payload.walkID == nil || payload.walkID == activeWalkID else { return }
         switch cmd {
         case .togglePause:
@@ -1050,7 +1065,12 @@ extension WatchWorkoutManager: WCSessionDelegate {
         let reachable = session.isReachable
         Task { @MainActor in
             self.isPhoneReachable = reachable
-            if reachable { self.flushPendingTransfers() }
+            if reachable {
+                self.flushPendingTransfers()
+                if self.isRecording && !self.isEnding {
+                    self.sendLiveStateToPhone(state: self.isPaused ? "paused" : "recording")
+                }
+            }
         }
     }
 

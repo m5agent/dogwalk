@@ -1,5 +1,15 @@
 import Foundation
 
+public extension WalkEventDTO {
+    /// Older phones reject a new enum value. A missing reaction already means unconfirmed.
+    var forCompanion: WalkEventDTO {
+        guard reaction == .pending else { return self }
+        var copy = self
+        copy.reaction = nil
+        return copy
+    }
+}
+
 /// Watch ↔ iPhone 镜像通道（`HKWorkoutSession.sendToRemoteWorkoutSession` 与 `WCSession`）共用状态包。
 public struct MirrorWalkLivePayload: Codable, Sendable {
     public enum Kind: String, Codable, Sendable {

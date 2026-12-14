@@ -10,7 +10,7 @@ public enum QuickStartProfile {
 public extension AgentUILayoutSpec {
     /// Keep explicit layouts intact, including custom action bars.
     var supportsSimpleHome: Bool {
-        phoneHomeModules == Self.defaultPhoneModules && phoneChrome == nil &&
+        phoneHomeModules == Self.defaultPhoneModules && phoneChrome == nil && customGreeting == nil &&
         (customCards ?? []).isEmpty && agentBriefing == nil
     }
 }

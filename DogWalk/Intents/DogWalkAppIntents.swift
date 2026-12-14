@@ -123,6 +123,9 @@ struct LogPeeIntent: AppIntent {
         guard WalkSessionManager.shared.logQuickEvent(type: .pee, dogID: target?.id, note: note) != nil else {
             return .result(dialog: "未能保存，请打开带狗去查看提示。")
         }
+        if WalkSessionManager.shared.isRecording && WalkSessionManager.shared.activeSource == .watch {
+            return .result(dialog: "已发给手表，请在手表上确认。")
+        }
         let name = WalkSessionManager.shared.isRecording ? WalkSessionManager.shared.activeDogName : (target?.name ?? "我的狗狗")
         return .result(dialog: "已为 \(name) 记录一次尿尿。")
     }
@@ -153,6 +156,9 @@ struct LogPoopIntent: AppIntent {
         let safeScore = stoolScore.flatMap { (1...7).contains($0) ? $0 : nil }
         guard WalkSessionManager.shared.logQuickEvent(type: .poop, stoolScore: safeScore, dogID: target?.id, note: note) != nil else {
             return .result(dialog: "未能保存，请打开带狗去查看提示。")
+        }
+        if WalkSessionManager.shared.isRecording && WalkSessionManager.shared.activeSource == .watch {
+            return .result(dialog: "已发给手表，请在手表上确认。")
         }
         let name = WalkSessionManager.shared.isRecording ? WalkSessionManager.shared.activeDogName : (target?.name ?? "我的狗狗")
         let scoreDesc = safeScore.map { "（性状 \($0) 分）" } ?? ""

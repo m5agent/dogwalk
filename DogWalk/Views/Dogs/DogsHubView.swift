@@ -458,6 +458,8 @@ struct AllWeightsHistoryView: View {
 
 struct DogEditorSheet: View {
     let dog: DogEntity?
+    var suggestedName = ""
+    @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(AppSettingsStore.self) private var settings
@@ -467,7 +469,7 @@ struct DogEditorSheet: View {
 
     @State private var name = ""
     @State private var breed = ""
-    @State private var hasBirthday = true
+    @State private var hasBirthday = false
     @State private var birthday = Date()
     @State private var energyLevel: EnergyLevel = .medium
     @State private var useCustomGoal = false
@@ -551,7 +553,12 @@ struct DogEditorSheet: View {
                         useCustomPuppyCap = true
                         customPuppyCap = cap
                     }
+                } else if name.isEmpty {
+                    name = suggestedName
                 }
+            }
+            .alert("档案保存失败，请检查储存空间后重试。", isPresented: $saveFailed) {
+                Button("知道了", role: .cancel) {}
             }
             .task(id: avatarItem) {
                 guard let item = avatarItem else { return }
@@ -589,6 +596,10 @@ struct DogEditorSheet: View {
                             dog.customDailyGoalMinutes = useCustomGoal ? customDailyGoal : nil
                             dog.customPuppyCapMinutes = useCustomPuppyCap ? customPuppyCap : nil
                             dog.avatarData = avatarData
+                            guard PersistenceHelper.save(context) else {
+                                saveFailed = true
+                                return
+                            }
                         } else {
                             let newDog = DogEntity(
                                 name: finalName,
@@ -600,10 +611,13 @@ struct DogEditorSheet: View {
                                 avatarData: avatarData
                             )
                             context.insert(newDog)
+                            guard PersistenceHelper.save(context) else {
+                                context.delete(newDog)
+                                saveFailed = true
+                                return
+                            }
                             settings.selectedDogID = newDog.id
                         }
-                        _ = PersistenceHelper.save(context)
-                        session.syncDogsCatalogToWatch()
                         session.afterDataChanged(context: context)
                         dismiss()
                     }
@@ -615,20 +629,27 @@ struct DogEditorSheet: View {
 
     private func deleteDog(_ target: DogEntity) {
         let targetID = target.id
-        if let weights = try? context.fetch(FetchDescriptor<WeightEntryEntity>()) {
-            for w in weights where w.dogID == targetID { context.delete(w) }
+        let changes = ModelContext(context.container)
+        changes.autosaveEnabled = false
+        guard let dogs = try? changes.fetch(FetchDescriptor<DogEntity>()),
+              let current = dogs.first(where: { $0.id == targetID }),
+              let weights = try? changes.fetch(FetchDescriptor<WeightEntryEntity>()),
+              let exposures = try? changes.fetch(FetchDescriptor<SocialExposureEntity>()) else {
+            saveFailed = true
+            return
         }
-        if let exposures = try? context.fetch(FetchDescriptor<SocialExposureEntity>()) {
-            for e in exposures where e.dogID == targetID { context.delete(e) }
-        }
+        for weight in weights where weight.dogID == targetID { changes.delete(weight) }
+        for exposure in exposures where exposure.dogID == targetID { changes.delete(exposure) }
         // 轨迹和打点保留原档案 ID，避免和未建档记录混在一起，也不会误归给另一只狗。
-        context.delete(target)
         let remaining = allDogs.first { $0.id != targetID }
+        changes.delete(current)
+        guard PersistenceHelper.save(changes) else {
+            saveFailed = true
+            return
+        }
         if settings.selectedDogID == targetID {
             settings.selectedDogID = remaining?.id
         }
-        _ = PersistenceHelper.save(context)
-        session.syncDogsCatalogToWatch()
         session.afterDataChanged(context: context)
         dismiss()
     }

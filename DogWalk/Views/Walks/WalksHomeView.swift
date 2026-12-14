@@ -212,67 +212,17 @@ struct WalksHomeView: View {
                 }
             }
             #endif
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if dogs.count > 1 {
-                        Menu {
-                            ForEach(dogs) { dog in
-                                Button {
-                                    settings.selectedDogID = dog.id
-                                    session.syncDogsCatalogToWatch()
-                                    session.refreshWidgetSnapshot(context: context)
-                                } label: {
-                                    if dog.id == activeDog?.id {
-                                        Label(dog.name, systemImage: "checkmark")
-                                    } else {
-                                        Text(dog.name)
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(activeDog?.name ?? "狗狗")
-                                    .font(.subheadline.weight(.semibold))
-                                Image(systemName: "chevron.down")
-                                    .font(.caption2)
-                            }
-                        }
-                        .accessibilityLabel("切换当前狗狗，当前为\(activeDog?.name ?? "未选择")")
-                    }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if settings.uiLayout.supportsSimpleHome {
-                        Menu {
-                            ForEach(effectiveToolbarActions) { act in
-                                Button(act.defaultTitle, systemImage: act.defaultSymbol) { performAgentAction(act) }
-                            }
-                            Divider()
-                            Toggle("完整首页", isOn: $showFullHome)
-                        } label: {
-                            Label("更多", systemImage: "ellipsis.circle")
-                        }
-                    } else {
-                        ForEach(effectiveToolbarActions) { act in
-                            Button {
-                                performAgentAction(act)
-                            } label: {
-                                Image(systemName: act.defaultSymbol)
-                            }
-                            .accessibilityLabel(act.defaultTitle)
-                        }
-                    }
-                }
-            }
+            .toolbar { homeToolbar }
             .sheet(isPresented: $showPoopPickerSheet) {
                 QuickPoopSheet { score, note in
                     _ = session.logQuickEvent(type: .poop, stoolScore: score, dogID: activeDog?.id, note: note, firstDogName: firstDogName)
                 }
             }
             .sheet(isPresented: $showManualWalkSheet) {
-                ManualWalkEntrySheet(defaultDogID: activeDog?.id)
+                ManualWalkEntrySheet(defaultDogID: activeDog?.id, firstDogName: firstDogName)
             }
             .sheet(isPresented: $showAddDogSheet) {
-                DogEditorSheet(dog: nil)
+                DogEditorSheet(dog: nil, suggestedName: firstDogName)
             }
             .confirmationDialog(
                 "删除这条在家记录？",
@@ -317,6 +267,59 @@ struct WalksHomeView: View {
                     coordinate: coord,
                     label: settings.homeLabel.isEmpty ? nil : settings.homeLabel
                 )
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var homeToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            if dogs.count > 1 {
+                Menu {
+                    ForEach(dogs) { dog in
+                        Button {
+                            settings.selectedDogID = dog.id
+                            session.syncDogsCatalogToWatch()
+                            session.refreshWidgetSnapshot(context: context)
+                        } label: {
+                            if dog.id == activeDog?.id {
+                                Label(dog.name, systemImage: "checkmark")
+                            } else {
+                                Text(dog.name)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(activeDog?.name ?? "狗狗")
+                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.caption2)
+                    }
+                }
+                .accessibilityLabel("切换当前狗狗，当前为\(activeDog?.name ?? "未选择")")
+            }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if settings.uiLayout.supportsSimpleHome {
+                Menu {
+                    ForEach(effectiveToolbarActions) { act in
+                        Button(act.defaultTitle, systemImage: act.defaultSymbol) { performAgentAction(act) }
+                    }
+                    Divider()
+                    Toggle("完整首页", isOn: $showFullHome)
+                } label: {
+                    Label("更多", systemImage: "ellipsis.circle")
+                }
+            } else {
+                ForEach(effectiveToolbarActions) { act in
+                    Button {
+                        performAgentAction(act)
+                    } label: {
+                        Image(systemName: act.defaultSymbol)
+                    }
+                    .accessibilityLabel(act.defaultTitle)
+                }
             }
         }
     }
@@ -1245,7 +1248,7 @@ struct WalksHomeView: View {
                     Text("还没有遛狗记录")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.primaryText)
-                    Text("戴上 Apple Watch 或点上方「\(activeDog.map { "带 \($0.name) 出门遛狗" } ?? "直接开始出门遛狗")」，即可记录轨迹、时长与沿途排泄点。")
+                    Text("戴上 Apple Watch 或点上方「\(activeDog.map { "带 \($0.name) 出门遛狗" } ?? "开始遛狗")」，即可记录轨迹、时长与沿途排泄点。")
                         .font(.caption)
                         .foregroundStyle(palette.secondaryText)
                         .multilineTextAlignment(.center)
@@ -1458,6 +1461,8 @@ struct QuickPoopSheet: View {
 
 struct ManualWalkEntrySheet: View {
     let defaultDogID: UUID?
+    var firstDogName = ""
+    @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(WalkSessionManager.self) private var session
@@ -1535,6 +1540,9 @@ struct ManualWalkEntrySheet: View {
                         .lineLimit(2...4)
                 }
             }
+            .alert("保存失败，请检查储存空间后重试。", isPresented: $saveFailed) {
+                Button("知道了", role: .cancel) {}
+            }
             .navigationTitle("补录遛狗")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
@@ -1546,6 +1554,13 @@ struct ManualWalkEntrySheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         guard let km = parsedDistanceKm else { return }
+                        if dogs.isEmpty {
+                            guard let dog = session.firstDog(name: firstDogName) else {
+                                saveFailed = true
+                                return
+                            }
+                            selectedDogIDs = [dog.id]
+                        }
                         let distMeters = km * 1000
                         let secs = durationMinutes * 60
                         let walker = walkers.first { $0.id == selectedWalkerID }
@@ -1563,7 +1578,11 @@ struct ManualWalkEntrySheet: View {
                             note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note.trimmingCharacters(in: .whitespacesAndNewlines)
                         )
                         context.insert(entity)
-                        _ = PersistenceHelper.save(context)
+                        guard PersistenceHelper.save(context) else {
+                            context.delete(entity)
+                            saveFailed = true
+                            return
+                        }
                         session.afterDataChanged(context: context)
                         dismiss()
                     }

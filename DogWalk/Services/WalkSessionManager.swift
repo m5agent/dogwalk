@@ -67,6 +67,9 @@ final class WalkSessionManager: NSObject {
         didSet { undoableEventID = nil }
     }
     var recordingNotice: String?
+    var canSendWatchCommand: Bool {
+        mirroredWorkoutSession != nil || (WCSession.isSupported() && WCSession.default.isReachable)
+    }
     private var confirmedWatchID: UUID?
     private var lastClosedWatchID: UUID?
 
@@ -185,7 +188,7 @@ final class WalkSessionManager: NSObject {
     // MARK: - 启动 / 暂停 / 结束遛狗（手机独立模式 & Watch 镜像控制）
 
     // A first walk (including a shortcut) should have a stable owner even without a profile form.
-    private func firstDog(name: String) -> DogEntity? {
+    func firstDog(name: String) -> DogEntity? {
         let context = modelContext ?? DogWalkModelContainer.shared.mainContext
         guard let dogs = try? context.fetch(FetchDescriptor<DogEntity>()) else { return nil }
         if let existing = dogs.first(where: { $0.id == AppSettingsStore.shared.selectedDogID }) ?? dogs.first {
@@ -497,6 +500,11 @@ final class WalkSessionManager: NSObject {
         note: String? = nil,
         firstDogName: String = ""
     ) -> WalkEventDTO? {
+        if isRecording, activeSource == .watch, !canSendWatchCommand {
+            recordingNotice = "手表暂时无法连接，这次没记上。请在手表上记录。"
+            statusBanner = recordingNotice
+            return nil
+        }
         let loc = isRecording ? (latestLocation ?? locationManager.location) : nil
         let resolvedDogID = isRecording ? (activeDogIDs.first ?? dogID) : (dogID ?? firstDog(name: firstDogName)?.id)
         guard isRecording || resolvedDogID != nil else {
@@ -522,7 +530,8 @@ final class WalkSessionManager: NSObject {
             saveCheckpoint()
             updateLiveActivity(force: true)
             if activeSource == .watch {
-                sendCommandToWatch(MirrorWalkLivePayload(kind: .phoneCommand, walkID: confirmedWatchID, command: .logEvent, singleEvent: event))
+                sendCommandToWatch(MirrorWalkLivePayload(kind: .phoneCommand, walkID: confirmedWatchID, command: .logEvent, singleEvent: event.forCompanion))
+                recordingNotice = "已请求手表记录，等待确认。"
             }
         } else {
             let parent = modelContext ?? DogWalkModelContainer.shared.mainContext
@@ -559,6 +568,10 @@ final class WalkSessionManager: NSObject {
             afterDataChanged(context: parent)
         }
 
+        if isRecording && activeSource == .watch {
+            statusBanner = recordingNotice
+            return event
+        }
         haptic(.success)
         statusBanner = "已记录：\(note ?? type.displayName)\(stoolScore.map { "（\($0)分）" } ?? "")"
         if !isRecording, type == .pee || type == .poop || type == .note {
@@ -742,11 +755,9 @@ final class WalkSessionManager: NSObject {
     }
 
     private func recoverPhoneCheckpointIfNeeded() {
-        guard !isRecording,
-              let data = try? Data(contentsOf: checkpointURL),
-              let cp = try? DogWalkJSON.makeDecoder().decode(PhoneActiveCheckpoint.self, from: data) else {
-            return
-        }
+        guard !isRecording, let cp = WalkCheckpoint.load(PhoneActiveCheckpoint.self, at: checkpointURL, onInvalid: {
+            statusBanner = "上次草稿无法读取，已单独保留。可以开始新的散步。"
+        }) else { return }
         guard cp.finishRequested == true || cp.accumulatedActiveSeconds >= 30 || !cp.events.isEmpty || cp.points.count >= 2 else {
             clearCheckpoint()
             return
@@ -1069,7 +1080,7 @@ final class WalkSessionManager: NSObject {
         if let wid = payload.walkID {
             if wid == lastClosedWatchID { return }
             if let confirmedWatchID, confirmedWatchID != wid {
-                guard let started = payload.startDate, started > (activeStartDate ?? .distantPast) else { return }
+                guard payload.state != "ended", let started = payload.startDate, started > (activeStartDate ?? .distantPast) else { return }
                 activeEvents = []
             }
         }
@@ -1090,7 +1101,13 @@ final class WalkSessionManager: NSObject {
                 // 按 event.id 合并保留两端打点，不丢失手机侧尚未传到手表的新点
                 let remoteIDs = Set(remoteEvents.map(\.id))
                 let localOnly = activeEvents.filter { !remoteIDs.contains($0.id) }
-                activeEvents = (remoteEvents + localOnly).sorted { $0.timestamp < $1.timestamp }
+                let confirmed = remoteEvents.map { remote -> WalkEventDTO in
+                    var event = remote
+                    event.reaction = SocialReaction.recorded(for: remote.type, choice: remote.reaction)
+                    return event
+                }
+                if !localOnly.isEmpty { recordingNotice = "有记录等待手表确认，请在手表上核对。" }
+                activeEvents = (confirmed + localOnly).sorted { $0.timestamp < $1.timestamp }
             }
             if activeStartDate == nil {
                 activeStartDate = Date().addingTimeInterval(TimeInterval(-activeElapsedSeconds))
@@ -1220,12 +1237,22 @@ final class WalkSessionManager: NSObject {
                 overrideWalker: defaultWalker,
                 context: context
             )
+            // A local-only Watch may have ended out of range. Its saved file is also a final acknowledgement.
+            if activeSource == .watch, isRecording, let confirmedWatchID,
+               envelope.walks.contains(where: { $0.id == confirmedWatchID && $0.source == .watch }) {
+                resetActiveState()
+                let endingID = currentActivity?.id
+                Task { [weak self] in
+                    guard let self, !self.isRecording, self.currentActivity?.id == endingID else { return }
+                    await self.endLiveActivity()
+                }
+            }
             // 仅对本次新入库的记录串行节流补逆地理编码
             if !importedWalkIDs.isEmpty {
                 Task { [weak self] in
                     guard let self else { return }
                     let allWalks = (try? context.fetch(FetchDescriptor<WalkEntity>())) ?? []
-                    let byID = Dictionary(uniqueKeysWithValues: allWalks.map { ($0.id, $0) })
+                    let byID = Dictionary(allWalks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                     for wid in importedWalkIDs {
                         guard let entity = byID[wid], entity.placeName == nil, let first = entity.routePoints.first else { continue }
                         let (place, city) = await self.reverseGeocode(coordinate: GeoCoordinate(latitude: first.latitude, longitude: first.longitude))
@@ -1245,7 +1272,12 @@ final class WalkSessionManager: NSObject {
             logger.error("Failed to ingest watch package: \(error.localizedDescription, privacy: .public)")
             if persistOnFailure {
                 let fallbackURL = watchRetryDirectory.appendingPathComponent("\(UUID().uuidString).dogwalk")
-                try? data.write(to: fallbackURL, options: .atomic)
+                do {
+                    try data.write(to: fallbackURL, options: .atomic)
+                } catch {
+                    lastWatchSyncMessage = "手表记录保存失败，请检查储存空间。"
+                    return false
+                }
             }
             lastWatchSyncMessage = "解析手表记录失败（已暂存稍后重试）：\(error.localizedDescription)"
             return false
@@ -1413,6 +1445,16 @@ extension WalkSessionManager: WCSessionDelegate {
                let decoded = try? DogWalkJSON.makeDecoder().decode(MirrorWalkLivePayload.self, from: mirrorData) {
                 await self.applyWatchLivePayload(decoded)
             }
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+        guard let data = userInfo["endedWalk"] as? Data,
+              let state = try? DogWalkJSON.makeDecoder().decode(MirrorWalkLivePayload.self, from: data),
+              state.state == "ended", let endedID = state.walkID else { return }
+        Task { @MainActor in
+            guard self.confirmedWatchID == endedID else { return }
+            await self.applyWatchLivePayload(state)
         }
     }
 
