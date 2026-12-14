@@ -341,6 +341,7 @@ struct DogsHubView: View {
     private func socializationOverviewCard(_ dog: DogEntity) -> some View {
         let stage = ExerciseGoalEngine.socializationStage(birthday: dog.birthday)
         let total = max(1, socialItems.count)
+        let pendingCount = dogExposures.filter { $0.reaction == .pending }.count
         return NavigationLink {
             SocializationView(dog: dog)
         } label: {
@@ -368,9 +369,15 @@ struct DogsHubView: View {
                 ProgressView(value: Double(completedSocialCount) / Double(total))
                     .tint(.purple)
 
-                Text("每项累计 3 次正向接触（平静 / 好奇）即视为达标，可点击进入逐项记录或新增自定义项目。")
-                    .font(.caption2)
-                    .foregroundStyle(palette.secondaryText)
+                if pendingCount > 0 {
+                    Label("有 \(pendingCount) 次接触待确认，点此补记反应", systemImage: "clock")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.accent)
+                } else {
+                    Text("点此记录反应。每项累计 3 次平静或好奇就会点亮。")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                }
             }
             .warmCard(palette, padding: 14)
         }
@@ -522,7 +529,7 @@ struct DogEditorSheet: View {
                             showDeleteDogConfirm = true
                         }
                     } footer: {
-                        Text("删除后将清除该狗狗的体重与社会化打卡记录；历史遛狗轨迹仍会保留。")
+                        Text("删除档案会清除体重和社会化打卡。散步和排泄记录会保留在全部历史中。")
                     }
                 }
             }
@@ -565,7 +572,7 @@ struct DogEditorSheet: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将同时移除该狗狗的体重记录与社会化打卡；历史遛狗轨迹不会被删除。")
+                Text("体重和社会化打卡将被清除。已保留的散步和排泄记录不会转给其它狗狗。")
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -614,17 +621,7 @@ struct DogEditorSheet: View {
         if let exposures = try? context.fetch(FetchDescriptor<SocialExposureEntity>()) {
             for e in exposures where e.dogID == targetID { context.delete(e) }
         }
-        if let walks = try? context.fetch(FetchDescriptor<WalkEntity>()) {
-            for w in walks where w.dogIDs.contains(targetID) {
-                w.dogIDs.removeAll { $0 == targetID }
-                w.updatedAt = .now
-            }
-        }
-        if let events = try? context.fetch(FetchDescriptor<WalkEventEntity>()) {
-            for ev in events where ev.dogID == targetID {
-                ev.dogID = nil
-            }
-        }
+        // 轨迹和打点保留原档案 ID，避免和未建档记录混在一起，也不会误归给另一只狗。
         context.delete(target)
         let remaining = allDogs.first { $0.id != targetID }
         if settings.selectedDogID == targetID {

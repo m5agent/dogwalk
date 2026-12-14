@@ -529,7 +529,8 @@ struct DataAndWalkersSettingsView: View {
     @Query(sort: \WalkerEntity.createdAt) private var walkers: [WalkerEntity]
 
     @State private var showImportFilePicker = false
-    @State private var backupURL: URL?
+    @State private var backupURLs: [URL] = []
+    @State private var includeBackupMedia = true
     @State private var infoMessage: String?
 
     var body: some View {
@@ -585,26 +586,36 @@ struct DataAndWalkersSettingsView: View {
                     Label("导入 .dogwalk 或 GPX 文件", systemImage: "tray.and.arrow.down")
                 }
 
+                Toggle("包含照片与头像", isOn: $includeBackupMedia)
+                    .onChange(of: includeBackupMedia) { _, _ in backupURLs = [] }
+
                 Button {
+                    backupURLs = []
                     do {
-                        backupURL = try TransferImportExportService.exportFullBackup(context: context)
+                        backupURLs = try TransferImportExportService.exportBackupVolumes(context: context, includeMedia: includeBackupMedia)
                     } catch {
                         infoMessage = "导出失败：\(error.localizedDescription)"
                     }
                 } label: {
-                    Label("生成完整无损备份（.dogwalk）", systemImage: "externaldrive.badge.plus")
+                    Label(includeBackupMedia ? "生成完整备份" : "生成无图备份", systemImage: "externaldrive.badge.plus")
                 }
 
-                if let backupURL {
-                    ShareLink(item: backupURL) {
-                        Label("分享或保存备份文件", systemImage: "square.and.arrow.up")
+                if !backupURLs.isEmpty {
+                    ShareLink(items: backupURLs) {
+                        Label(backupURLs.count == 1 ? "保存或分享备份文件" : "一起保存全部 \(backupURLs.count) 个文件", systemImage: "square.and.arrow.up")
                             .foregroundStyle(Color.accentColor)
+                    }
+                    if backupURLs.count > 1 {
+                        Text("已自动分卷。请保存全部文件，恢复时按编号逐个导入，直到最后一卷。")
+                            .font(.footnote)
                     }
                 }
             } header: {
-                Text("离线归档导出与导入")
+                Text("离线备份与导入")
             } footer: {
-                Text("除 iCloud 自动备份外，你随时可导出开放格式 .dogwalk 离线包（含狗狗档案、轨迹、事件、压缩照片与当前主题）或标准 GPX，100% 保留本地迁移自由。")
+                Text(includeBackupMedia
+                     ? "备份包含档案、路线、记录、照片与设置，请妥善保管。大备份自动分卷，每卷不超过 128 MiB。"
+                     : "无图备份不包含照片和头像。请另存原图，导出不会删除本机照片。")
             }
         }
         .navigationTitle("云同步与备份")

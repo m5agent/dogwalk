@@ -1,5 +1,7 @@
 set -euo pipefail
 mkdir observations
+xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+export DEVELOPER_DIR="$xcode/Contents/Developer"
 xcodebuild -version
 xcrun simctl list runtimes
 device() {

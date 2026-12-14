@@ -25,6 +25,8 @@ struct WalksHomeView: View {
     @Query(sort: \SocialItemEntity.sortOrder) private var socialItems: [SocialItemEntity]
     @Query(sort: \SocialExposureEntity.date, order: .reverse) private var allExposures: [SocialExposureEntity]
 
+    @AppStorage("walks.showFullHome") private var showFullHome = false
+    @State private var firstDogName = ""
     @State private var showPoopPickerSheet = false
     @State private var showManualWalkSheet = false
     @State private var showAddDogSheet = false
@@ -43,22 +45,20 @@ struct WalksHomeView: View {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
     }
 
+    private var simpleHome: Bool {
+        !showFullHome && settings.uiLayout.supportsSimpleHome
+    }
+
     private var activeDog: DogEntity? {
         dogs.first { $0.id == settings.selectedDogID } ?? dogs.first
     }
 
-    private var allowUnassigned: Bool {
-        dogs.count <= 1
-    }
-
     private func matchesActiveDog(_ walk: WalkEntity) -> Bool {
-        guard let dogID = activeDog?.id else { return true }
-        return walk.dogIDs.contains(dogID) || (allowUnassigned && walk.dogIDs.isEmpty)
+        DogRecordScope(activeDog?.id).includes(walkDogIDs: walk.dogIDs)
     }
 
     private func matchesActiveDog(_ event: WalkEventEntity) -> Bool {
-        guard let dogID = activeDog?.id else { return true }
-        return event.dogID == dogID || (allowUnassigned && event.dogID == nil)
+        DogRecordScope(activeDog?.id).includes(eventDogID: event.dogID)
     }
 
     private var guidance: ExerciseGuidance? {
@@ -97,7 +97,15 @@ struct WalksHomeView: View {
 
     /// 将启用模块按 `columnSpan` 打包为单列行与双列并排行（相邻两个 `columnSpan == 1` 自动横向并排）。
     private var packedLayoutRows: [HomeLayoutRow] {
-        let visible = settings.uiLayout.phoneHomeModules.filter { isModuleCurrentlyVisible($0) }
+        var visible = settings.uiLayout.phoneHomeModules.filter { isModuleCurrentlyVisible($0) }
+        if simpleHome {
+            // Keep the primary action above weather and history, even at larger text sizes.
+            if let weatherIndex = visible.firstIndex(where: { $0.kind == .weatherPawTip }),
+               let quickIndex = visible.firstIndex(where: { $0.kind == .quickActions }), weatherIndex < quickIndex {
+                let weather = visible.remove(at: weatherIndex)
+                visible.insert(weather, at: quickIndex)
+            }
+        }
         var rows: [HomeLayoutRow] = []
         var idx = 0
         while idx < visible.count {
@@ -117,8 +125,14 @@ struct WalksHomeView: View {
     private func isModuleCurrentlyVisible(_ mod: PhoneHomeModuleConfig) -> Bool {
         guard mod.enabled else { return false }
         switch mod.kind {
+        case .greetingHeader:
+            return !simpleHome
+        case .weeklyOverviewMini:
+            return !simpleHome || cachedWeeklyReport.totalWalks > 0
+        case .recentWalks:
+            return !simpleHome || !walks.isEmpty
         case .weatherPawTip:
-            return settings.weatherTipEnabled
+            return settings.weatherTipEnabled && (!simpleHome || hasWeatherCoord)
         case .agentBriefing:
             return settings.uiLayout.agentBriefing != nil
         case .standalonePotty:
@@ -227,19 +241,31 @@ struct WalksHomeView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    ForEach(effectiveToolbarActions) { act in
-                        Button {
-                            performAgentAction(act)
+                    if settings.uiLayout.supportsSimpleHome {
+                        Menu {
+                            ForEach(effectiveToolbarActions) { act in
+                                Button(act.defaultTitle, systemImage: act.defaultSymbol) { performAgentAction(act) }
+                            }
+                            Divider()
+                            Toggle("完整首页", isOn: $showFullHome)
                         } label: {
-                            Image(systemName: act.defaultSymbol)
+                            Label("更多", systemImage: "ellipsis.circle")
                         }
-                        .accessibilityLabel(act.defaultTitle)
+                    } else {
+                        ForEach(effectiveToolbarActions) { act in
+                            Button {
+                                performAgentAction(act)
+                            } label: {
+                                Image(systemName: act.defaultSymbol)
+                            }
+                            .accessibilityLabel(act.defaultTitle)
+                        }
                     }
                 }
             }
             .sheet(isPresented: $showPoopPickerSheet) {
                 QuickPoopSheet { score, note in
-                    session.logQuickEvent(type: .poop, stoolScore: score, dogID: activeDog?.id, note: note)
+                    _ = session.logQuickEvent(type: .poop, stoolScore: score, dogID: activeDog?.id, note: note, firstDogName: firstDogName)
                 }
             }
             .sheet(isPresented: $showManualWalkSheet) {
@@ -268,6 +294,10 @@ struct WalksHomeView: View {
                     standaloneEventToDelete = nil
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: activeDog?.id) { _, _ in
+                firstDogName = ""
+            }
             .task(id: reportRefreshKey) {
                 if settings.selectedDogID == nil, let first = dogs.first {
                     settings.selectedDogID = first.id
@@ -276,8 +306,7 @@ struct WalksHomeView: View {
                     walks: walks.map { $0.toSummaryDTO() },
                     events: allEvents.map { $0.toDTO() },
                     dogID: activeDog?.id,
-                    period: .week,
-                    includeUnassignedWhenFilteringDog: allowUnassigned
+                    period: .week
                 )
             }
             .task(id: weatherRefreshKey) {
@@ -305,16 +334,17 @@ struct WalksHomeView: View {
                     dogIDs: dog.map { [$0.id] } ?? [],
                     dogName: dog?.name ?? "狗狗",
                     puppyCapMinutes: guidance?.singleWalkCapMinutes,
-                    presentSheet: true
+                    presentSheet: true,
+                    firstDogName: firstDogName
                 )
-                showActiveWalkSheet = true
+                showActiveWalkSheet = session.isRecording
             }
         case .logPee:
-            session.logQuickEvent(type: .pee, dogID: activeDog?.id)
+            session.logQuickEvent(type: .pee, dogID: activeDog?.id, firstDogName: firstDogName)
         case .logPoop:
             showPoopPickerSheet = true
         case .logWater:
-            session.logQuickEvent(type: .note, dogID: activeDog?.id, note: "喝水")
+            session.logQuickEvent(type: .note, dogID: activeDog?.id, note: "喝水", firstDogName: firstDogName)
         case .openStats:
             navigateToStats = true
         case .openThemeSettings:
@@ -566,44 +596,28 @@ struct WalksHomeView: View {
     }
 
     private var firstDogOnboardingCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(palette.accent.opacity(0.14))
-                        .frame(width: 52, height: 52)
-                    Image(systemName: "pawprint.fill")
-                        .font(.title2)
-                        .foregroundStyle(palette.accent)
+        VStack(alignment: .leading, spacing: 12) {
+            Label("今天和谁出门？", systemImage: "pawprint.fill")
+                .font(.headline)
+                .foregroundStyle(palette.primaryText)
+            TextField("狗狗的名字（选填）", text: $firstDogName)
+                .textFieldStyle(.roundedBorder)
+                .submitLabel(.done)
+                .onChange(of: firstDogName) { _, value in
+                    if value.count > 32 { firstDogName = String(value.prefix(32)) }
                 }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("添加你的第一只狗狗")
-                        .font(.headline)
-                        .foregroundStyle(palette.primaryText)
-                    Text("填写名字与生日，即可开启每日运动建议、幼犬保护与社会化进度。")
-                        .font(.caption)
-                        .foregroundStyle(palette.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            Text("第一次记录时会自动建档。留空就叫「我的狗狗」，以后可以改名、补生日。")
+                .font(.footnote)
+                .foregroundStyle(palette.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                showAddDogSheet = true
+            } label: {
+                Label("先填写完整档案", systemImage: "chevron.right")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.accent)
             }
-
-            HStack(spacing: 10) {
-                Button {
-                    showAddDogSheet = true
-                } label: {
-                    Label("新建狗狗档案", systemImage: "plus.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(palette.accent, in: Capsule())
-                        .foregroundStyle(palette.onAccent)
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-                watchStatusBadge
-            }
+            .buttonStyle(.plain)
         }
         .warmCard(palette)
     }
@@ -611,7 +625,7 @@ struct WalksHomeView: View {
     private func dogProgressHeroCard(_ dog: DogEntity, config: PhoneHomeModuleConfig) -> some View {
         let goal = max(1, guidance?.dailyGoalMinutes ?? 60)
         let progress = min(1.0, Double(todayActiveMinutes) / Double(goal))
-        let isCompact = config.styleVariant == "compact"
+        let isCompact = simpleHome || config.styleVariant == "compact"
 
         return VStack(alignment: .leading, spacing: isCompact ? 10 : 14) {
             HStack(alignment: .center, spacing: 14) {
@@ -660,14 +674,14 @@ struct WalksHomeView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(palette.primaryText)
                         }
-                        if !config.isElementHidden("watchBadge") {
+                        if !simpleHome && !config.isElementHidden("watchBadge") {
                             watchStatusBadge
                         }
                     }
                 }
             }
 
-            if !config.isElementHidden("pottyPills") {
+            if !config.isElementHidden("pottyPills") && (!simpleHome || lastPoop != nil || lastPee != nil) {
                 Divider().overlay(palette.cardBorder)
 
                 TimelineView(.periodic(from: .now, by: 60)) { timeline in
@@ -864,7 +878,7 @@ struct WalksHomeView: View {
         if action == .startWalk {
             if session.isRecording { return "回到正在进行的遛狗" }
             if let dog = activeDog { return "带 \(dog.name) 出门遛狗" }
-            return "直接开始出门遛狗"
+            return "开始遛狗"
         }
         return action.defaultTitle
     }
@@ -932,6 +946,7 @@ struct WalksHomeView: View {
 
     private func weeklyMiniCard(_ config: PhoneHomeModuleConfig) -> some View {
         let report = cachedWeeklyReport
+        let days = report.dailyBuckets.filter { $0.walkCount > 0 }.count
         let maxMinutes = Double(max(report.dailyBuckets.map(\.activeMinutes).max() ?? 0, 20))
         return NavigationLink {
             WalkStatsView()
@@ -941,7 +956,7 @@ struct WalksHomeView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "chart.bar.fill")
                             .foregroundStyle(palette.accent)
-                        Text(config.customTitle ?? "近 7 天遛狗节奏")
+                        Text(config.customTitle ?? "近 7 天出门 \(days) 天")
                             .foregroundStyle(palette.primaryText)
                     }
                     .font(.subheadline.weight(.semibold))
@@ -1262,12 +1277,18 @@ struct WalksHomeView: View {
 
     private func statusBannerView(_ text: String) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
+            Image(systemName: session.undoableEventID == nil ? "info.circle" : "checkmark.circle.fill")
                 .foregroundStyle(palette.accent)
             Text(text)
                 .font(.footnote)
                 .foregroundStyle(palette.primaryText)
             Spacer()
+            if session.undoableEventID != nil {
+                Button("撤销") { session.undoLastStandaloneEvent() }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .fixedSize()
+            }
             Button {
                 session.statusBanner = nil
                 session.lastWatchSyncMessage = nil
@@ -1293,8 +1314,7 @@ struct WalkTimelineRow: View {
     var hiddenElements: Set<String> = []
 
     private var dogNames: String {
-        let names = dogs.filter { walk.dogIDs.contains($0.id) }.map(\.name)
-        return names.isEmpty ? "未指定" : names.joined(separator: "、")
+        walk.participantNames(in: dogs)
     }
 
     var body: some View {
