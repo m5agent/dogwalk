@@ -13,24 +13,35 @@ struct WalkStatsView: View {
 
     @State private var period: StatsPeriod = .week
     @State private var filterDogID: UUID? = nil
+    @State private var cachedReport: WalkAnalyticsReport = WalkAnalyticsEngine.buildReport(
+        walks: [],
+        events: [],
+        dogID: nil,
+        period: .week
+    )
 
     private var palette: DogWalkThemePalette {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
     }
 
-    private var report: WalkAnalyticsReport {
-        WalkAnalyticsEngine.buildReport(
-            walks: walks.map { $0.toDTO() },
-            events: allEvents.map { $0.toDTO() },
-            dogID: filterDogID,
-            period: period
-        )
+    private var refreshKey: String {
+        let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
+        let latestEvent = allEvents.first?.id.uuidString ?? "none"
+        return "\(period.rawValue)-\(filterDogID?.uuidString ?? "all")-\(walks.count)-\(latestWalk)-\(allEvents.count)-\(latestEvent)-\(dogs.count)"
+    }
+
+    private var chartAxisStrideDays: Int {
+        switch period {
+        case .week: return 1
+        case .month: return 6
+        case .all: return 3
+        }
     }
 
     var body: some View {
+        let report = cachedReport
         ScrollView {
             VStack(spacing: 16) {
-                // 时间窗口与狗狗筛选
                 VStack(spacing: 10) {
                     Picker("时间范围", selection: $period) {
                         ForEach(StatsPeriod.allCases) { p in
@@ -51,7 +62,6 @@ struct WalkStatsView: View {
                     }
                 }
 
-                // 无压力累计里程碑卡片（不强迫连续打卡）
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                     statTile("累计遛狗", "\(report.totalWalks) 次", detail: "覆盖 \(report.activeDaysCount) 个外出日", icon: "figure.walk")
                     statTile("总时长", ChineseFormat.duration(TimeInterval(report.totalActiveSeconds)), detail: "均次 \(report.averageWalkMinutes) 分钟", icon: "clock.fill")
@@ -59,10 +69,9 @@ struct WalkStatsView: View {
                     statTile("排泄记录", "尿\(report.totalPees) · 便\(report.totalPoops)", detail: "含在家/阳台独立记录", icon: "leaf.fill")
                 }
 
-                // 每日遛狗时长柱状图
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("每日遛狗时长（分钟）")
+                        Text(period == .all ? "近 14 天每日遛狗时长（分钟）" : "每日遛狗时长（分钟）")
                             .font(.headline)
                             .foregroundStyle(palette.primaryText)
                         Spacer()
@@ -86,7 +95,7 @@ struct WalkStatsView: View {
                         .cornerRadius(6)
                     }
                     .chartXAxis {
-                        AxisMarks(values: .stride(by: .day, count: period == .month ? 6 : 1)) { value in
+                        AxisMarks(values: .stride(by: .day, count: chartAxisStrideDays)) { value in
                             AxisValueLabel {
                                 if let d = value.as(Date.self) {
                                     Text(ChineseFormat.shortMonthDay(d))
@@ -109,7 +118,6 @@ struct WalkStatsView: View {
                 }
                 .warmCard(palette)
 
-                // 便便性状 1-7 分布
                 VStack(alignment: .leading, spacing: 10) {
                     Text("便便性状分布（1–7 评分）")
                         .font(.headline)
@@ -138,6 +146,8 @@ struct WalkStatsView: View {
                                     .foregroundStyle(palette.secondaryText)
                                     .frame(width: 36, alignment: .trailing)
                             }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(item.label)：\(item.count) 次")
                         }
                     }
                 }
@@ -148,6 +158,15 @@ struct WalkStatsView: View {
         .background(palette.canvas.ignoresSafeArea())
         .navigationTitle("统计与里程碑")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: refreshKey) {
+            cachedReport = WalkAnalyticsEngine.buildReport(
+                walks: walks.map { $0.toSummaryDTO() },
+                events: allEvents.map { $0.toDTO() },
+                dogID: filterDogID,
+                period: period,
+                includeUnassignedWhenFilteringDog: dogs.count <= 1
+            )
+        }
     }
 
     private func filterChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -157,7 +176,7 @@ struct WalkStatsView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(selected ? palette.accent : palette.card, in: Capsule())
-                .foregroundStyle(selected ? .white : palette.primaryText)
+                .foregroundStyle(selected ? palette.onAccent : palette.primaryText)
                 .overlay(Capsule().stroke(palette.cardBorder, lineWidth: selected ? 0 : 1))
         }
         .buttonStyle(.plain)

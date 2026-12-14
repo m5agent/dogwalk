@@ -6,6 +6,8 @@ build/
 .swiftpm/
 *.xcuserstate
 xcuserdata/
+DogWalk.xcodeproj/-Xcc/
 __pycache__/
 *.pyc
+
 

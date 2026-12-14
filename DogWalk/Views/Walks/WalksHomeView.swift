@@ -3,8 +3,14 @@ import DogWalkCore
 import SwiftData
 import SwiftUI
 
+private struct HomeLayoutRow: Identifiable {
+    let id: String
+    let modules: [PhoneHomeModuleConfig]
+}
+
 struct WalksHomeView: View {
     @Binding var showActiveWalkSheet: Bool
+    var onSwitchTab: (AppTabKind) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var context
@@ -15,10 +21,23 @@ struct WalksHomeView: View {
     @Query(sort: \DogEntity.createdAt) private var dogs: [DogEntity]
     @Query(sort: \WalkEntity.startDate, order: .reverse) private var walks: [WalkEntity]
     @Query(sort: \WalkEventEntity.timestamp, order: .reverse) private var allEvents: [WalkEventEntity]
+    @Query(sort: \WeightEntryEntity.date) private var allWeights: [WeightEntryEntity]
+    @Query(sort: \SocialItemEntity.sortOrder) private var socialItems: [SocialItemEntity]
+    @Query(sort: \SocialExposureEntity.date, order: .reverse) private var allExposures: [SocialExposureEntity]
 
     @State private var showPoopPickerSheet = false
     @State private var showManualWalkSheet = false
     @State private var showAddDogSheet = false
+    @State private var navigateToStats = false
+    @State private var navigateToTheme = false
+    @State private var standaloneEventToDelete: WalkEventEntity?
+    @State private var hasWeatherCoord = false
+    @State private var cachedWeeklyReport: WalkAnalyticsReport = WalkAnalyticsEngine.buildReport(
+        walks: [],
+        events: [],
+        dogID: nil,
+        period: .week
+    )
 
     private var palette: DogWalkThemePalette {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
@@ -28,13 +47,27 @@ struct WalksHomeView: View {
         dogs.first { $0.id == settings.selectedDogID } ?? dogs.first
     }
 
+    private var allowUnassigned: Bool {
+        dogs.count <= 1
+    }
+
+    private func matchesActiveDog(_ walk: WalkEntity) -> Bool {
+        guard let dogID = activeDog?.id else { return true }
+        return walk.dogIDs.contains(dogID) || (allowUnassigned && walk.dogIDs.isEmpty)
+    }
+
+    private func matchesActiveDog(_ event: WalkEventEntity) -> Bool {
+        guard let dogID = activeDog?.id else { return true }
+        return event.dogID == dogID || (allowUnassigned && event.dogID == nil)
+    }
+
     private var guidance: ExerciseGuidance? {
         activeDog.map { ExerciseGoalEngine.guidance(for: $0.toDTO()) }
     }
 
     private var todayWalks: [WalkEntity] {
         let startOfDay = ChineseFormat.calendar.startOfDay(for: .now)
-        return walks.filter { $0.startDate >= startOfDay }
+        return walks.filter { $0.startDate >= startOfDay && matchesActiveDog($0) }
     }
 
     private var todayActiveMinutes: Int {
@@ -43,44 +76,128 @@ struct WalksHomeView: View {
 
     private var todayStandaloneEvents: [WalkEventEntity] {
         let startOfDay = ChineseFormat.calendar.startOfDay(for: .now)
-        return allEvents.filter { $0.walkID == nil && $0.timestamp >= startOfDay }
+        return allEvents.filter { $0.walkID == nil && $0.timestamp >= startOfDay && matchesActiveDog($0) }
     }
 
     private var lastPoop: WalkEventEntity? {
-        allEvents.first { $0.type == .poop }
+        allEvents.first { $0.type == .poop && matchesActiveDog($0) }
     }
 
     private var lastPee: WalkEventEntity? {
-        allEvents.first { $0.type == .pee }
+        allEvents.first { $0.type == .pee && matchesActiveDog($0) }
     }
 
-    private var weeklyReport: WalkAnalyticsReport {
-        WalkAnalyticsEngine.buildReport(
-            walks: walks.map { $0.toDTO() },
-            events: allEvents.map { $0.toDTO() },
-            dogID: activeDog?.id,
-            period: .week
-        )
+    private var eventsByWalkID: [UUID: [WalkEventEntity]] {
+        Dictionary(grouping: allEvents.filter { $0.walkID != nil }, by: { $0.walkID! })
+    }
+
+    private var customCardsByID: [String: AgentCustomCardSpec] {
+        Dictionary(uniqueKeysWithValues: (settings.uiLayout.customCards ?? []).map { ($0.id, $0) })
+    }
+
+    /// 将启用模块按 `columnSpan` 打包为单列行与双列并排行（相邻两个 `columnSpan == 1` 自动横向并排）。
+    private var packedLayoutRows: [HomeLayoutRow] {
+        let visible = settings.uiLayout.phoneHomeModules.filter { isModuleCurrentlyVisible($0) }
+        var rows: [HomeLayoutRow] = []
+        var idx = 0
+        while idx < visible.count {
+            let current = visible[idx]
+            if current.columnSpan == 1, idx + 1 < visible.count, visible[idx + 1].columnSpan == 1 {
+                let next = visible[idx + 1]
+                rows.append(HomeLayoutRow(id: "\(current.id)+\(next.id)", modules: [current, next]))
+                idx += 2
+            } else {
+                rows.append(HomeLayoutRow(id: current.id, modules: [current]))
+                idx += 1
+            }
+        }
+        return rows
+    }
+
+    private func isModuleCurrentlyVisible(_ mod: PhoneHomeModuleConfig) -> Bool {
+        guard mod.enabled else { return false }
+        switch mod.kind {
+        case .weatherPawTip:
+            return settings.weatherTipEnabled
+        case .agentBriefing:
+            return settings.uiLayout.agentBriefing != nil
+        case .standalonePotty:
+            return !todayStandaloneEvents.isEmpty
+        case .customCard:
+            guard let cid = mod.customCardID else { return false }
+            return customCardsByID[cid] != nil
+        default:
+            return true
+        }
+    }
+
+    private var effectiveToolbarActions: [AgentAppActionKind] {
+        if let custom = settings.uiLayout.phoneChrome?.toolbarActions, !custom.isEmpty {
+            return custom
+        }
+        return [.openStats, .openThemeSettings, .openManualWalk]
+    }
+
+    private var reportRefreshKey: String {
+        let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
+        let latestEvent = allEvents.first?.id.uuidString ?? "none"
+        return "\(walks.count)-\(latestWalk)-\(allEvents.count)-\(latestEvent)-\(activeDog?.id.uuidString ?? "none")-\(dogs.count)"
+    }
+
+    private var weatherRefreshKey: String {
+        "\(settings.weatherTipEnabled)-\(settings.homeLatitude ?? 999)-\(settings.homeLongitude ?? 999)-\(settings.homeLabel)"
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: palette.sectionSpacing) {
                     if let banner = session.statusBanner ?? session.lastWatchSyncMessage {
                         statusBannerView(banner)
                     }
 
-                    // 声明式模块编排：完全由 settings.uiLayout.phoneHomeModules（用户或 Agent）决定顺序与显隐
-                    ForEach(settings.uiLayout.phoneHomeModules.filter(\.enabled)) { module in
-                        renderModule(module.kind)
+                    // 声明式 SDUI 布局引擎：支持用户与 Agent 决定元素、子元素、顺序、双列并排与自定义卡片
+                    ForEach(packedLayoutRows) { row in
+                        if row.modules.count == 2 {
+                            HStack(alignment: .top, spacing: 10) {
+                                renderModule(row.modules[0])
+                                    .frame(maxWidth: .infinity, alignment: .top)
+                                renderModule(row.modules[1])
+                                    .frame(maxWidth: .infinity, alignment: .top)
+                            }
+                        } else if let only = row.modules.first {
+                            renderModule(only)
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle("带狗去")
+            .dogWalkCanvas(palette)
+            .navigationTitle(settings.uiLayout.phoneChrome?.homeTitle ?? "带狗去")
+            .navigationDestination(isPresented: $navigateToStats) {
+                WalkStatsView()
+            }
+            .navigationDestination(isPresented: $navigateToTheme) {
+                ThemeAndLayoutSettingsView()
+            }
+            #if DEBUG
+            .task {
+                if DogWalkModelContainer.isStoreDemoMode, let target = StoreDemoFixtureLoader.requestedScreen {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    switch target {
+                    case "stats":
+                        navigateToStats = true
+                    case "themeDesigner":
+                        navigateToTheme = true
+                    case "activeWalk":
+                        showActiveWalkSheet = true
+                    default:
+                        break
+                    }
+                }
+            }
+            #endif
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if dogs.count > 1 {
@@ -106,23 +223,17 @@ struct WalksHomeView: View {
                                     .font(.caption2)
                             }
                         }
+                        .accessibilityLabel("切换当前狗狗，当前为\(activeDog?.name ?? "未选择")")
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    NavigationLink {
-                        WalkStatsView()
-                    } label: {
-                        Image(systemName: "chart.bar.xaxis")
-                    }
-                    NavigationLink {
-                        ThemeAndLayoutSettingsView()
-                    } label: {
-                        Image(systemName: "paintpalette")
-                    }
-                    Button {
-                        showManualWalkSheet = true
-                    } label: {
-                        Image(systemName: "plus.circle")
+                    ForEach(effectiveToolbarActions) { act in
+                        Button {
+                            performAgentAction(act)
+                        } label: {
+                            Image(systemName: act.defaultSymbol)
+                        }
+                        .accessibilityLabel(act.defaultTitle)
                     }
                 }
             }
@@ -137,120 +248,244 @@ struct WalksHomeView: View {
             .sheet(isPresented: $showAddDogSheet) {
                 DogEditorSheet(dog: nil)
             }
-            .task {
+            .confirmationDialog(
+                "删除这条在家记录？",
+                isPresented: Binding(
+                    get: { standaloneEventToDelete != nil },
+                    set: { if !$0 { standaloneEventToDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("删除", role: .destructive) {
+                    if let ev = standaloneEventToDelete {
+                        context.delete(ev)
+                        _ = PersistenceHelper.save(context)
+                        session.afterDataChanged(context: context)
+                        standaloneEventToDelete = nil
+                    }
+                }
+                Button("取消", role: .cancel) {
+                    standaloneEventToDelete = nil
+                }
+            }
+            .task(id: reportRefreshKey) {
                 if settings.selectedDogID == nil, let first = dogs.first {
                     settings.selectedDogID = first.id
                 }
-                let coord = session.latestLocation.map { GeoCoordinate(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude) }
-                    ?? settings.homeCoordinate
-                await weather.refreshIfNeeded(coordinate: coord, label: settings.homeLabel.isEmpty ? nil : settings.homeLabel)
+                cachedWeeklyReport = WalkAnalyticsEngine.buildReport(
+                    walks: walks.map { $0.toSummaryDTO() },
+                    events: allEvents.map { $0.toDTO() },
+                    dogID: activeDog?.id,
+                    period: .week,
+                    includeUnassignedWhenFilteringDog: allowUnassigned
+                )
             }
+            .task(id: weatherRefreshKey) {
+                let coord = settings.homeCoordinate
+                    ?? session.latestLocation.map { GeoCoordinate(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude) }
+                hasWeatherCoord = (coord != nil)
+                await weather.refreshIfNeeded(
+                    coordinate: coord,
+                    label: settings.homeLabel.isEmpty ? nil : settings.homeLabel
+                )
+            }
+        }
+    }
+
+    // MARK: - 安全动作调度（供工具栏、自定义快捷区与 Agent 自定义卡片按钮共用）
+
+    private func performAgentAction(_ action: AgentAppActionKind) {
+        switch action {
+        case .startWalk:
+            if session.isRecording {
+                showActiveWalkSheet = true
+            } else {
+                let dog = activeDog
+                session.startPhoneWalk(
+                    dogIDs: dog.map { [$0.id] } ?? [],
+                    dogName: dog?.name ?? "狗狗",
+                    puppyCapMinutes: guidance?.singleWalkCapMinutes,
+                    presentSheet: true
+                )
+                showActiveWalkSheet = true
+            }
+        case .logPee:
+            session.logQuickEvent(type: .pee, dogID: activeDog?.id)
+        case .logPoop:
+            showPoopPickerSheet = true
+        case .logWater:
+            session.logQuickEvent(type: .note, dogID: activeDog?.id, note: "喝水")
+        case .openStats:
+            navigateToStats = true
+        case .openThemeSettings:
+            navigateToTheme = true
+        case .openManualWalk:
+            showManualWalkSheet = true
+        case .openFootprints:
+            onSwitchTab(.footprints)
+        case .openDogs:
+            onSwitchTab(.dogs)
+        case .openSettings:
+            onSwitchTab(.settings)
         }
     }
 
     // MARK: - 声明式模块渲染分发
 
     @ViewBuilder
-    private func renderModule(_ kind: PhoneHomeModuleKind) -> some View {
-        switch kind {
+    private func renderModule(_ config: PhoneHomeModuleConfig) -> some View {
+        switch config.kind {
         case .greetingHeader:
-            greetingBanner
+            greetingBanner(config)
         case .weatherPawTip:
-            if settings.weatherTipEnabled {
-                weatherPawTipCard
-            }
+            weatherPawTipCard(config)
         case .agentBriefing:
             if let briefing = settings.uiLayout.agentBriefing {
                 agentBriefingCard(briefing)
             }
         case .todayProgressHero:
-            todaySummaryCard
+            todaySummaryCard(config)
         case .quickActions:
-            primaryActionSection
+            primaryActionSection(config)
         case .standalonePotty:
-            if !todayStandaloneEvents.isEmpty {
-                standalonePottyCard
-            }
+            standalonePottyCard(config)
         case .weeklyOverviewMini:
-            weeklyMiniCard
+            weeklyMiniCard(config)
+        case .dogProfileMini:
+            dogProfileMiniCard(config)
+        case .footprintsMini:
+            footprintsMiniCard(config)
         case .recentWalks:
-            recentWalksSection
+            recentWalksSection(config)
+        case .customCard:
+            if let cid = config.customCardID, let card = customCardsByID[cid] {
+                agentCustomCardView(card, isHalfWidth: config.columnSpan == 1)
+            }
         }
     }
 
     // MARK: - 1. 温馨时段问候
 
-    private var greetingBanner: some View {
+    private func greetingBanner(_ config: PhoneHomeModuleConfig) -> some View {
         let headline: String
         let subtitle: String
         if let dog = activeDog {
             let auto = DogWalkThemePalette.defaultGreeting(dogName: dog.name)
-            headline = auto.headline
+            headline = config.customTitle ?? auto.headline
             subtitle = settings.uiLayout.customGreeting ?? auto.subtitle
         } else {
-            headline = "欢迎来到带狗去"
+            headline = config.customTitle ?? "欢迎来到带狗去"
             subtitle = settings.uiLayout.customGreeting ?? "记录每一次散步轨迹、排泄与旅行日记"
         }
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(headline)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                Text(subtitle)
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondaryText)
+                if !config.isElementHidden("headline") {
+                    Text(headline)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                if !config.isElementHidden("subtitle") {
+                    Text(subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(palette.secondaryText)
+                }
             }
             Spacer()
-            Text(settings.uiLayout.theme.displayName)
-                .font(.caption2.weight(.medium))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(palette.innerChip, in: Capsule())
-                .foregroundStyle(palette.secondaryText)
+            if !config.isElementHidden("themeBadge") {
+                Button {
+                    navigateToTheme = true
+                } label: {
+                    Text(palette.themeDisplayName)
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(palette.innerChip, in: Capsule())
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("当前主题：\(palette.themeDisplayName)，点此切换或编排界面")
+            }
         }
         .padding(.horizontal, 4)
     }
 
-    // MARK: - 2. 气象与地面烫爪微提示
+    // MARK: - 2. Apple 天气与地面防烫爪 / 防冻爪微提示（精简单行署名）
 
-    private var weatherPawTipCard: some View {
+    private func weatherPawTipCard(_ config: PhoneHomeModuleConfig) -> some View {
         Group {
             if let advice = weather.advice {
                 let tint = pawRiskColor(advice.level)
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: advice.level.systemImage)
-                        .font(.title3)
-                        .foregroundStyle(tint)
-                        .frame(width: 34, height: 34)
-                        .background(tint.opacity(0.14), in: Circle())
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: weather.snapshot?.symbolName ?? advice.level.systemImage)
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.title3)
+                            .foregroundStyle(tint)
+                            .frame(width: 34, height: 34)
+                            .background(tint.opacity(0.14), in: Circle())
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(advice.level.badgeTitle)
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(tint.opacity(0.15), in: Capsule())
-                                .foregroundStyle(tint)
-                            Text(advice.headline)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.primaryText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(advice.level.badgeTitle)
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(tint.opacity(0.15), in: Capsule())
+                                    .foregroundStyle(tint)
+                                Text(advice.headline)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.primaryText)
+                                    .lineLimit(config.columnSpan == 1 ? 2 : 1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                            if !config.isElementHidden("detail") {
+                                Text(advice.detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.secondaryText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
-                        Text(advice.detail)
-                            .font(.caption2)
-                            .foregroundStyle(palette.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+
+                    // 精简一行官方署名（ Weather 链接直达数据源声明页，不再铺满整屏）
+                    HStack(spacing: 8) {
+                        if let snap = weather.snapshot {
+                            Text("更新于 \(ChineseFormat.timeOnly(snap.fetchedAt))")
+                                .font(.caption2)
+                                .foregroundStyle(palette.secondaryText.opacity(0.75))
+                        }
+                        Spacer()
+                        if let legalURL = weather.attributionLegalURL {
+                            Link(destination: legalURL) {
+                                Text(" Weather")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(palette.secondaryText.opacity(0.85))
+                            }
+                            .accessibilityLabel("Apple 天气数据来源")
+                        } else {
+                            Text(" Weather")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(palette.secondaryText.opacity(0.85))
+                        }
+                    }
                 }
                 .warmCard(palette, padding: 13)
-            } else if settings.homeCoordinate == nil && session.latestLocation == nil {
+            } else if settings.homeCoordinate == nil && !hasWeatherCoord {
                 HStack(spacing: 10) {
                     Image(systemName: "sun.max")
                         .foregroundStyle(palette.secondaryAccent)
-                    Text("在「设置 → 常住地」标一下家的位置，首页会自动显示出门气温与地面防烫爪提示。")
+                    Text("在「设置 → 常住地」标一下家的位置，首页会自动显示 Apple 天气与地面护爪提示。")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
+                    Spacer()
+                }
+                .warmCard(palette, padding: 12)
+            } else if let err = weather.lastError {
+                HStack(spacing: 10) {
+                    Image(systemName: "cloud.slash")
+                        .foregroundStyle(palette.secondaryText)
+                    Text(err)
                         .font(.caption2)
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
@@ -265,12 +500,13 @@ struct WalksHomeView: View {
         case .hotDanger: .red
         case .warmCaution: .orange
         case .rainy: .blue
+        case .freezingSnow: .cyan
         case .cool: .teal
         case .comfortable: palette.accent
         }
     }
 
-    // MARK: - 3. Agent 每日贴士卡（由用户的个人 Agent 动态推送并经确认）
+    // MARK: - 3. Agent 每日贴士卡
 
     private func agentBriefingCard(_ briefing: AgentBriefingCardData) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -292,11 +528,17 @@ struct WalksHomeView: View {
                 Spacer()
                 Button {
                     settings.uiLayout.agentBriefing = nil
+                    settings.uiLayout.updatedAt = .now
+                    AgentExportService.shared.scheduleSync(context: context, settings: settings)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.caption2)
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(palette.secondaryText)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭 Agent 贴士卡")
             }
             Text(briefing.message)
                 .font(.caption)
@@ -312,12 +554,12 @@ struct WalksHomeView: View {
         )
     }
 
-    // MARK: - 4. 今日遛狗温馨圆环主卡（无档案时展示首启建档引导卡）
+    // MARK: - 4. 今日遛狗温馨圆环主卡
 
     @ViewBuilder
-    private var todaySummaryCard: some View {
+    private func todaySummaryCard(_ config: PhoneHomeModuleConfig) -> some View {
         if let dog = activeDog {
-            dogProgressHeroCard(dog)
+            dogProgressHeroCard(dog, config: config)
         } else {
             firstDogOnboardingCard
         }
@@ -355,7 +597,7 @@ struct WalksHomeView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                         .background(palette.accent, in: Capsule())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(palette.onAccent)
                 }
                 .buttonStyle(.plain)
 
@@ -366,29 +608,34 @@ struct WalksHomeView: View {
         .warmCard(palette)
     }
 
-    private func dogProgressHeroCard(_ dog: DogEntity) -> some View {
+    private func dogProgressHeroCard(_ dog: DogEntity, config: PhoneHomeModuleConfig) -> some View {
         let goal = max(1, guidance?.dailyGoalMinutes ?? 60)
         let progress = min(1.0, Double(todayActiveMinutes) / Double(goal))
+        let isCompact = config.styleVariant == "compact"
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: isCompact ? 10 : 14) {
             HStack(alignment: .center, spacing: 14) {
-                WarmRingGauge(
-                    progress: progress,
-                    primaryValue: "\(todayActiveMinutes)",
-                    unitLabel: "/ \(goal) 分",
-                    accent: palette.accent,
-                    secondaryAccent: palette.secondaryAccent,
-                    trackColor: palette.innerChip,
-                    size: 92
-                )
+                if !config.isElementHidden("ringGauge") {
+                    WarmRingGauge(
+                        progress: progress,
+                        primaryValue: "\(todayActiveMinutes)",
+                        unitLabel: "/ \(goal) 分",
+                        accent: palette.accent,
+                        secondaryAccent: palette.secondaryAccent,
+                        trackColor: palette.innerChip,
+                        size: isCompact ? 76 : 92
+                    )
+                }
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        DogAvatarCircle(dog: dog, size: 30)
-                        Text(dog.name)
+                        if !config.isElementHidden("avatar") {
+                            DogAvatarCircle(dog: dog, size: 30)
+                        }
+                        Text(config.customTitle ?? dog.name)
                             .font(.headline)
                             .foregroundStyle(palette.primaryText)
-                        if let age = guidance?.age {
+                        if !config.isElementHidden("ageBadge"), let age = guidance?.age {
                             Text(age.displayText)
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 7)
@@ -408,31 +655,39 @@ struct WalksHomeView: View {
                         .minimumScaleFactor(0.85)
 
                     HStack(spacing: 8) {
-                        Text("今日 \(todayWalks.count) 次")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.primaryText)
-                        watchStatusBadge
+                        if !config.isElementHidden("walkCount") {
+                            Text("今日 \(todayWalks.count) 次 · \(todayActiveMinutes) 分钟")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.primaryText)
+                        }
+                        if !config.isElementHidden("watchBadge") {
+                            watchStatusBadge
+                        }
                     }
                 }
             }
 
-            Divider().overlay(palette.cardBorder)
+            if !config.isElementHidden("pottyPills") {
+                Divider().overlay(palette.cardBorder)
 
-            HStack(spacing: 10) {
-                pottyStatusPill(
-                    title: "上次便便",
-                    value: lastPoop.map { ChineseFormat.elapsedSince($0.timestamp) } ?? "暂无记录",
-                    subtitle: lastPoop?.stoolScore.flatMap { StoolScoreInfo.info(for: $0)?.label },
-                    icon: "leaf.fill",
-                    tint: .brown
-                )
-                pottyStatusPill(
-                    title: "上次尿尿",
-                    value: lastPee.map { ChineseFormat.elapsedSince($0.timestamp) } ?? "暂无记录",
-                    subtitle: lastPee.map { ChineseFormat.timeOnly($0.timestamp) },
-                    icon: "drop.fill",
-                    tint: .blue
-                )
+                TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                    HStack(spacing: 10) {
+                        pottyStatusPill(
+                            title: "上次便便",
+                            value: lastPoop.map { ChineseFormat.elapsedSince($0.timestamp, reference: timeline.date) } ?? "暂无记录",
+                            subtitle: lastPoop?.stoolScore.flatMap { StoolScoreInfo.info(for: $0)?.label },
+                            icon: "leaf.fill",
+                            tint: .brown
+                        )
+                        pottyStatusPill(
+                            title: "上次尿尿",
+                            value: lastPee.map { ChineseFormat.elapsedSince($0.timestamp, reference: timeline.date) } ?? "暂无记录",
+                            subtitle: lastPee.map { ChineseFormat.timeOnly($0.timestamp) },
+                            icon: "drop.fill",
+                            tint: .blue
+                        )
+                    }
+                }
             }
         }
         .warmCard(palette)
@@ -480,87 +735,154 @@ struct WalksHomeView: View {
         .background(palette.innerChip, in: RoundedRectangle(cornerRadius: max(10, palette.cardRadius - 8), style: .continuous))
     }
 
-    // MARK: - 5. 主按钮与随手记
+    // MARK: - 5. 主按钮与随手记（支持 Agent 自定义按钮编排）
 
-    private var primaryActionSection: some View {
-        VStack(spacing: 10) {
-            Button {
-                if session.isRecording {
-                    showActiveWalkSheet = true
-                } else {
-                    let dog = activeDog
-                    session.startPhoneWalk(
-                        dogIDs: dog.map { [$0.id] } ?? [],
-                        dogName: dog?.name ?? "狗狗",
-                        puppyCapMinutes: guidance?.singleWalkCapMinutes
-                    )
-                    showActiveWalkSheet = true
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: session.isRecording ? "record.circle" : "figure.walk")
-                        .font(.headline)
-                    Text(session.isRecording
-                         ? "回到正在进行的遛狗"
-                         : (activeDog.map { "带 \($0.name) 出门遛狗" } ?? "直接开始出门遛狗"))
-                        .font(.headline)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(
-                    LinearGradient(
-                        colors: [palette.accent, palette.accent.opacity(0.86)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
-                )
-                .foregroundStyle(.white)
-                .shadow(color: palette.accent.opacity(0.28), radius: 10, y: 5)
-            }
-            .buttonStyle(.plain)
+    @ViewBuilder
+    private func primaryActionSection(_ config: PhoneHomeModuleConfig) -> some View {
+        if let customButtons = settings.uiLayout.phoneChrome?.quickActionButtons, !customButtons.isEmpty {
+            let prominentButtons = customButtons.filter(\.prominent)
+            let secondaryButtons = customButtons.filter { !$0.prominent }
 
-            HStack(spacing: 10) {
-                Button {
-                    session.logQuickEvent(type: .pee, dogID: activeDog?.id)
-                } label: {
-                    Label("随手记尿尿", systemImage: "drop.fill")
-                        .font(.subheadline.weight(.medium))
+            VStack(spacing: 10) {
+                ForEach(prominentButtons) { btn in
+                    let tint = btn.tintHex.flatMap { Color(hex: $0) } ?? palette.accent
+                    let fg = btn.tintHex.flatMap { DogWalkThemePalette.contrastingForeground(forHex: $0) } ?? palette.onAccent
+                    Button {
+                        performAgentAction(btn.action)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: btn.icon ?? btn.action.defaultSymbol)
+                                .font(.headline)
+                            Text(btn.title ?? dynamicTitle(for: btn.action))
+                                .font(.headline)
+                        }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(palette.card, in: RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous)
-                                .stroke(palette.cardBorder, lineWidth: 1)
-                        )
-                        .foregroundStyle(.blue)
+                        .padding(.vertical, 15)
+                        .background(tint, in: RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
+                        .foregroundStyle(fg)
+                        .shadow(color: tint.opacity(0.26), radius: 9, y: 4)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
-                Button {
-                    showPoopPickerSheet = true
-                } label: {
-                    Label("随手记便便", systemImage: "leaf.fill")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(palette.card, in: RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous)
-                                .stroke(palette.cardBorder, lineWidth: 1)
-                        )
-                        .foregroundStyle(.brown)
+                if !secondaryButtons.isEmpty {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: min(secondaryButtons.count, 2)),
+                        spacing: 10
+                    ) {
+                        ForEach(secondaryButtons) { btn in
+                            let tint = btn.tintHex.flatMap { Color(hex: $0) } ?? defaultTint(for: btn.action)
+                            Button {
+                                performAgentAction(btn.action)
+                            } label: {
+                                Label(btn.title ?? btn.action.defaultTitle, systemImage: btn.icon ?? btn.action.defaultSymbol)
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(palette.card, in: RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous)
+                                            .stroke(palette.cardBorder, lineWidth: 1)
+                                    )
+                                    .foregroundStyle(tint)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
             }
+        } else {
+            VStack(spacing: 10) {
+                if !config.isElementHidden("startWalk") {
+                    Button {
+                        performAgentAction(.startWalk)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: session.isRecording ? "record.circle" : "figure.walk")
+                                .font(.headline)
+                            Text(dynamicTitle(for: .startWalk))
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(
+                            LinearGradient(
+                                colors: [palette.accent, palette.accent.opacity(0.86)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                        )
+                        .foregroundStyle(palette.onAccent)
+                        .shadow(color: palette.accent.opacity(0.28), radius: 10, y: 5)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 10) {
+                    if !config.isElementHidden("pee") {
+                        Button {
+                            performAgentAction(.logPee)
+                        } label: {
+                            Label("随手记尿尿", systemImage: "drop.fill")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(palette.card, in: RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous)
+                                        .stroke(palette.cardBorder, lineWidth: 1)
+                                )
+                                .foregroundStyle(.blue)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if !config.isElementHidden("poop") {
+                        Button {
+                            performAgentAction(.logPoop)
+                        } label: {
+                            Label("随手记便便", systemImage: "leaf.fill")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(palette.card, in: RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous)
+                                        .stroke(palette.cardBorder, lineWidth: 1)
+                                )
+                                .foregroundStyle(.brown)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func dynamicTitle(for action: AgentAppActionKind) -> String {
+        if action == .startWalk {
+            if session.isRecording { return "回到正在进行的遛狗" }
+            if let dog = activeDog { return "带 \(dog.name) 出门遛狗" }
+            return "直接开始出门遛狗"
+        }
+        return action.defaultTitle
+    }
+
+    private func defaultTint(for action: AgentAppActionKind) -> Color {
+        switch action {
+        case .logPee: .blue
+        case .logPoop: .brown
+        case .logWater: .cyan
+        default: palette.accent
         }
     }
 
     // MARK: - 6. 今日在家/阳台独立记录
 
-    private var standalonePottyCard: some View {
+    private func standalonePottyCard(_ config: PhoneHomeModuleConfig) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("今日在家 / 阳台记录（\(todayStandaloneEvents.count)）")
+            Text(config.customTitle ?? "今日在家 / 阳台记录（\(todayStandaloneEvents.count)）")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.secondaryText)
             ForEach(todayStandaloneEvents) { ev in
@@ -588,17 +910,29 @@ struct WalksHomeView: View {
                     Text(ChineseFormat.timeOnly(ev.timestamp))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(palette.secondaryText)
+                    Button(role: .destructive) {
+                        standaloneEventToDelete = ev
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("删除这条\(ev.type.displayName)记录")
                 }
-                .padding(.vertical, 3)
+                .padding(.vertical, 2)
             }
         }
         .warmCard(palette, padding: 14)
     }
 
-    // MARK: - 7. 本周迷你趋势卡（点击直达周/月/狗完整统计页）
+    // MARK: - 7. 本周迷你趋势卡
 
-    private var weeklyMiniCard: some View {
-        let maxMinutes = Double(max(weeklyReport.dailyBuckets.map(\.activeMinutes).max() ?? 0, 20))
+    private func weeklyMiniCard(_ config: PhoneHomeModuleConfig) -> some View {
+        let report = cachedWeeklyReport
+        let maxMinutes = Double(max(report.dailyBuckets.map(\.activeMinutes).max() ?? 0, 20))
         return NavigationLink {
             WalkStatsView()
         } label: {
@@ -607,20 +941,22 @@ struct WalksHomeView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "chart.bar.fill")
                             .foregroundStyle(palette.accent)
-                        Text("近 7 天遛狗节奏")
+                        Text(config.customTitle ?? "近 7 天遛狗节奏")
                             .foregroundStyle(palette.primaryText)
                     }
                     .font(.subheadline.weight(.semibold))
                     Spacer()
-                    Text("\(weeklyReport.totalWalks) 次 · \(ChineseFormat.distance(weeklyReport.totalDistanceMeters))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(palette.secondaryText)
+                    if config.columnSpan != 1 {
+                        Text("\(report.totalWalks) 次 · \(ChineseFormat.distance(report.totalDistanceMeters))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(palette.secondaryText)
+                    }
                     Image(systemName: "chevron.right")
                         .font(.caption2)
                         .foregroundStyle(palette.secondaryText)
                 }
 
-                Chart(weeklyReport.dailyBuckets) { bucket in
+                Chart(report.dailyBuckets) { bucket in
                     BarMark(
                         x: .value("日", bucket.date, unit: .day),
                         y: .value("分钟", bucket.activeMinutes > 0 ? Double(bucket.activeMinutes) : maxMinutes * 0.14)
@@ -648,12 +984,235 @@ struct WalksHomeView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 8. 遛狗时间线
+    // MARK: - 8. 新增内置快览卡：狗狗体态与社会化快览 / 足迹快览
 
-    private var recentWalksSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func dogProfileMiniCard(_ config: PhoneHomeModuleConfig) -> some View {
+        let latestWeight = activeDog.flatMap { dog in allWeights.last { $0.dogID == dog.id } }
+        let dogExposures = activeDog.map { dog in allExposures.filter { $0.dogID == dog.id } } ?? []
+        let positiveByItem = Dictionary(grouping: dogExposures.filter { $0.reaction.isPositive }, by: \.itemID)
+        let doneSocial = socialItems.filter { (positiveByItem[$0.id]?.count ?? 0) >= 3 }.count
+
+        return Button {
+            onSwitchTab(.dogs)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "pawprint.fill")
+                        .foregroundStyle(palette.accent)
+                    Text(config.customTitle ?? "\(activeDog?.name ?? "狗狗") 成长")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("体重：\(latestWeight.map { ChineseFormat.weight($0.kg) } ?? "未记录")")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(palette.secondaryText)
+                    Text("社会化：\(doneSocial)/\(max(1, socialItems.count)) 达标")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .warmCard(palette, padding: 13)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func footprintsMiniCard(_ config: PhoneHomeModuleConfig) -> some View {
+        let cities = Set(walks.compactMap { $0.cityName?.isEmpty == false ? $0.cityName : nil }).count
+        let totalMeters = walks.reduce(0.0) { $0 + $1.distanceMeters }
+        return Button {
+            onSwitchTab(.footprints)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "map.fill")
+                        .foregroundStyle(palette.secondaryAccent)
+                    Text(config.customTitle ?? "足迹地图")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(settings.homeLabel.isEmpty ? "已探索 \(cities) 座城市" : "家 · \(settings.homeLabel)")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                    Text("累计 \(ChineseFormat.distance(totalMeters))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .warmCard(palette, padding: 13)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 9. Agent 原创自定义卡片渲染器（5 种纯数据模板）
+
+    private func agentCustomCardView(_ card: AgentCustomCardSpec, isHalfWidth: Bool) -> some View {
+        let cardAccent = card.accentHex.flatMap { Color(hex: $0) } ?? palette.accent
+        let customBg = card.backgroundHex.flatMap { Color(hex: $0) }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                if let icon = card.icon {
+                    Image(systemName: icon)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(cardAccent)
+                }
+                Text(card.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                if let badge = card.badge {
+                    Text(badge)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(cardAccent.opacity(0.15), in: Capsule())
+                        .foregroundStyle(cardAccent)
+                }
+                Spacer(minLength: 0)
+            }
+
+            if let subtitle = card.subtitle {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            switch card.template {
+            case .note:
+                if !card.items.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(card.items) { item in
+                            HStack(spacing: 6) {
+                                if let icon = item.icon {
+                                    Image(systemName: icon).font(.caption2).foregroundStyle(cardAccent)
+                                }
+                                Text(item.label).font(.caption).foregroundStyle(palette.primaryText)
+                                Spacer()
+                                if let val = item.value {
+                                    Text(val).font(.caption.monospacedDigit()).foregroundStyle(palette.secondaryText)
+                                }
+                            }
+                        }
+                    }
+                }
+
+            case .metrics:
+                let cols = isHalfWidth ? 1 : min(max(1, card.items.count), 3)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: cols), spacing: 8) {
+                    ForEach(card.items) { item in
+                        let itemTint = item.tintHex.flatMap { Color(hex: $0) } ?? cardAccent
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.label)
+                                .font(.caption2)
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                            Text(item.value ?? "—")
+                                .font(.subheadline.weight(.bold).monospacedDigit())
+                                .foregroundStyle(itemTint)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(9)
+                        .background(palette.innerChip, in: RoundedRectangle(cornerRadius: max(10, palette.cardRadius - 8), style: .continuous))
+                    }
+                }
+
+            case .checklist:
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(card.items) { item in
+                        let done = item.done ?? false
+                        HStack(spacing: 8) {
+                            Image(systemName: item.icon ?? (done ? "checkmark.circle.fill" : "circle"))
+                                .font(.caption)
+                                .foregroundStyle(done ? cardAccent : palette.secondaryText)
+                            Text(item.label)
+                                .font(.caption)
+                                .foregroundStyle(done ? palette.secondaryText : palette.primaryText)
+                                .strikethrough(done)
+                            Spacer()
+                            if let val = item.value {
+                                Text(val).font(.caption2).foregroundStyle(palette.secondaryText)
+                            }
+                        }
+                    }
+                }
+
+            case .progress:
+                if let value = card.progressValue {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ProgressView(value: value)
+                            .tint(cardAccent)
+                        HStack {
+                            Text("\(Int((value * 100).rounded()))%")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(cardAccent)
+                            Spacer()
+                            if let first = card.items.first {
+                                Text("\(first.label) \(first.value ?? "")")
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                        }
+                    }
+                }
+
+            case .actionLauncher:
+                let cols = isHalfWidth ? 1 : min(max(1, card.items.count), 2)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: cols), spacing: 8) {
+                    ForEach(card.items) { item in
+                        let btnTint = item.tintHex.flatMap { Color(hex: $0) } ?? cardAccent
+                        Button {
+                            if let act = item.action {
+                                performAgentAction(act)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: item.icon ?? item.action?.defaultSymbol ?? "sparkles")
+                                    .font(.caption.weight(.semibold))
+                                Text(item.label)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .padding(.horizontal, 8)
+                            .background(btnTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .foregroundStyle(btnTint)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .warmCard(palette, padding: 14, customBackground: customBg)
+    }
+
+    // MARK: - 10. 遛狗时间线
+
+    private func recentWalksSection(_ config: PhoneHomeModuleConfig) -> some View {
+        let groupedEvents = eventsByWalkID
+        let displayedWalks: [WalkEntity] = {
+            if let maxCount = config.maxItems {
+                return Array(walks.prefix(maxCount))
+            }
+            return walks
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("遛狗时间线")
+                Text(config.customTitle ?? "遛狗时间线")
                     .font(.headline)
                     .foregroundStyle(palette.primaryText)
                 Spacer()
@@ -682,15 +1241,16 @@ struct WalksHomeView: View {
                 .warmCard(palette, padding: 8)
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(walks) { walk in
+                    ForEach(displayedWalks) { walk in
                         NavigationLink {
                             WalkDetailView(walk: walk)
                         } label: {
                             WalkTimelineRow(
                                 walk: walk,
-                                events: allEvents.filter { $0.walkID == walk.id },
+                                events: groupedEvents[walk.id] ?? [],
                                 dogs: dogs,
-                                palette: palette
+                                palette: palette,
+                                hiddenElements: Set(config.hiddenElements ?? [])
                             )
                         }
                         .buttonStyle(.plain)
@@ -715,7 +1275,11 @@ struct WalksHomeView: View {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.secondaryText)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭状态提示")
         }
         .warmCard(palette, padding: 12)
     }
@@ -726,6 +1290,7 @@ struct WalkTimelineRow: View {
     let events: [WalkEventEntity]
     let dogs: [DogEntity]
     let palette: DogWalkThemePalette
+    var hiddenElements: Set<String> = []
 
     private var dogNames: String {
         let names = dogs.filter { walk.dogIDs.contains($0.id) }.map(\.name)
@@ -739,38 +1304,48 @@ struct WalkTimelineRow: View {
                     Text(walk.placeName?.isEmpty == false ? walk.placeName! : (walk.cityName ?? "户外遛狗"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.primaryText)
-                    Text("\(ChineseFormat.dateTime(walk.startDate)) · \(dogNames) · \(walk.walkerName)")
+                    let metaParts = [
+                        ChineseFormat.dateTime(walk.startDate),
+                        dogNames,
+                        hiddenElements.contains("walkerName") ? nil : walk.walkerName
+                    ].compactMap { $0 }
+                    Text(metaParts.joined(separator: " · "))
                         .font(.caption)
                         .foregroundStyle(palette.secondaryText)
                 }
                 Spacer()
                 HStack(spacing: 6) {
-                    if !walk.inlinePhotoDatas.isEmpty {
+                    if !hiddenElements.contains("photoIcon"), walk.photoCount > 0 {
                         Image(systemName: "photo")
                             .font(.caption2)
                             .foregroundStyle(palette.secondaryAccent)
+                            .accessibilityLabel("包含照片")
                     }
-                    Text(walk.source.displayName)
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(palette.innerChip, in: Capsule())
-                        .foregroundStyle(palette.secondaryText)
+                    if !hiddenElements.contains("sourceBadge") {
+                        Text(walk.source.displayName)
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(palette.innerChip, in: Capsule())
+                            .foregroundStyle(palette.secondaryText)
+                    }
                 }
             }
 
             HStack(spacing: 16) {
                 Label(ChineseFormat.duration(TimeInterval(walk.activeSeconds)), systemImage: "clock")
                 Label(ChineseFormat.distance(walk.distanceMeters), systemImage: "figure.walk")
-                let peeCount = events.filter { $0.type == .pee }.count
-                let poopCount = events.filter { $0.type == .poop }.count
-                if peeCount > 0 {
-                    Label("\(peeCount)", systemImage: "drop.fill")
-                        .foregroundStyle(.blue)
-                }
-                if poopCount > 0 {
-                    Label("\(poopCount)", systemImage: "leaf.fill")
-                        .foregroundStyle(.brown)
+                if !hiddenElements.contains("pottyCounts") {
+                    let peeCount = events.filter { $0.type == .pee }.count
+                    let poopCount = events.filter { $0.type == .poop }.count
+                    if peeCount > 0 {
+                        Label("\(peeCount)", systemImage: "drop.fill")
+                            .foregroundStyle(.blue)
+                    }
+                    if poopCount > 0 {
+                        Label("\(poopCount)", systemImage: "leaf.fill")
+                            .foregroundStyle(.brown)
+                    }
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
@@ -879,6 +1454,14 @@ struct ManualWalkEntrySheet: View {
     @State private var selectedDogIDs: Set<UUID> = []
     @State private var selectedWalkerID: UUID?
 
+    private var parsedDistanceKm: Double? {
+        let trimmed = distanceKmText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return 0 }
+        let normalized = trimmed.replacingOccurrences(of: ",", with: ".")
+        guard let v = Double(normalized), v.isFinite, v >= 0, v <= 200 else { return nil }
+        return v
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -892,6 +1475,11 @@ struct ManualWalkEntrySheet: View {
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 90)
+                    }
+                    if parsedDistanceKm == nil {
+                        Text("请输入 0–200 之间的有效公里数")
+                            .font(.caption)
+                            .foregroundStyle(.red)
                     }
                 }
                 Section("地点与参与对象") {
@@ -937,7 +1525,8 @@ struct ManualWalkEntrySheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        let distMeters = max(0, (Double(distanceKmText) ?? 0) * 1000)
+                        guard let km = parsedDistanceKm else { return }
+                        let distMeters = km * 1000
                         let secs = durationMinutes * 60
                         let walker = walkers.first { $0.id == selectedWalkerID }
                         let entity = WalkEntity(
@@ -949,16 +1538,17 @@ struct ManualWalkEntrySheet: View {
                             walkerID: walker?.id,
                             walkerName: walker?.name ?? "我",
                             dogIDs: Array(selectedDogIDs),
-                            placeName: placeName.isEmpty ? nil : placeName,
-                            cityName: cityName.isEmpty ? nil : cityName,
-                            note: note.isEmpty ? nil : note
+                            placeName: placeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : placeName.trimmingCharacters(in: .whitespacesAndNewlines),
+                            cityName: cityName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : cityName.trimmingCharacters(in: .whitespacesAndNewlines),
+                            note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note.trimmingCharacters(in: .whitespacesAndNewlines)
                         )
                         context.insert(entity)
-                        try? context.save()
+                        _ = PersistenceHelper.save(context)
                         session.afterDataChanged(context: context)
                         dismiss()
                     }
                     .fontWeight(.semibold)
+                    .disabled(parsedDistanceKm == nil)
                 }
             }
         }

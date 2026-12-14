@@ -3,12 +3,24 @@ import SwiftUI
 
 struct WatchRootView: View {
     @Environment(WatchWorkoutManager.self) private var manager
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+
     @State private var activePage = 1
     @State private var showSocialSheet = false
     @State private var showStoolSheet = false
     @State private var showEndConfirmSheet = false
 
-    private let ultraOrange = Color(red: 1.0, green: 0.42, blue: 0.17)
+    private var themeAccent: Color {
+        if let hex = manager.watchLayout.accentHex, let c = watchColor(hex: hex) {
+            return c
+        }
+        return Color(red: 1.0, green: 0.42, blue: 0.17)
+    }
+
+    private var themeBackground: Color? {
+        guard let hex = manager.watchLayout.backgroundHex else { return nil }
+        return watchColor(hex: hex)
+    }
 
     var body: some View {
         Group {
@@ -16,6 +28,30 @@ struct WatchRootView: View {
                 activeSessionView
             } else {
                 idleHomeView
+            }
+        }
+        .background {
+            if let bg = themeBackground {
+                bg.ignoresSafeArea()
+            }
+        }
+        .onAppear {
+            #if DEBUG
+            if let flag = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--store-demo-watch=") }) {
+                let mode = String(flag.dropFirst("--store-demo-watch=".count))
+                switch mode {
+                case "controls": activePage = 0
+                case "active": activePage = 1
+                case "status": activePage = 2
+                default: break
+                }
+            }
+            #endif
+        }
+        .onChange(of: manager.isRecording) { _, recording in
+            if recording {
+                let maxIdx = max(0, manager.watchLayout.effectivePageOrder.count - 1)
+                activePage = min(manager.watchLayout.defaultActivePage, maxIdx)
             }
         }
         .sheet(isPresented: $showSocialSheet) {
@@ -57,6 +93,12 @@ struct WatchRootView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
 
+                Button("放弃本次", role: .destructive) {
+                    showEndConfirmSheet = false
+                    Task { await manager.discardWalk() }
+                }
+                .buttonStyle(.bordered)
+
                 Button("继续遛狗") {
                     showEndConfirmSheet = false
                 }
@@ -80,41 +122,46 @@ struct WatchRootView: View {
         }
     }
 
-    // MARK: - 待机首页（支持 Agent 动态推送的一行贴士）
+    // MARK: - 待机首页（支持 Agent 自定义主题色、大标题与贴士）
 
     private var idleHomeView: some View {
         NavigationStack {
             VStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "pawprint.fill")
-                        .foregroundStyle(ultraOrange)
-                    Text(manager.selectedDog.name)
+                        .foregroundStyle(themeAccent)
+                    Text(manager.watchLayout.idleHeadline ?? manager.selectedDog.name)
                         .font(.headline)
+                        .lineLimit(1)
                     if manager.dogs.count > 1 {
                         Button {
-                            manager.selectedDogIndex = (manager.selectedDogIndex + 1) % manager.dogs.count
+                            manager.cycleSelectedDog()
                         } label: {
                             Image(systemName: "arrow.triangle.2.circlepath")
                                 .font(.caption2)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("切换狗狗")
                     }
                 }
 
-                if let tip = manager.watchLayout.idleTipText, !tip.isEmpty {
-                    Text(tip)
-                        .font(.caption2)
-                        .foregroundStyle(ultraOrange)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                } else if manager.selectedDog.puppyCapMinutes > 0 {
-                    Text("幼犬上限 \(manager.selectedDog.puppyCapMinutes) 分钟")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                if manager.watchLayout.showIdleTip != false {
+                    if let tip = manager.watchLayout.idleTipText, !tip.isEmpty {
+                        Text(tip)
+                            .font(.caption2)
+                            .foregroundStyle(themeAccent)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                    } else if manager.selectedDog.puppyCapMinutes > 0 {
+                        Text("幼犬上限 \(manager.selectedDog.puppyCapMinutes) 分钟")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Button {
-                    activePage = manager.watchLayout.defaultActivePage
+                    let maxIdx = max(0, manager.watchLayout.effectivePageOrder.count - 1)
+                    activePage = min(manager.watchLayout.defaultActivePage, maxIdx)
                     Task { await manager.startWalk() }
                 } label: {
                     Label("开始遛狗", systemImage: "figure.walk")
@@ -123,7 +170,7 @@ struct WatchRootView: View {
                         .padding(.vertical, 12)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(ultraOrange)
+                .tint(themeAccent)
 
                 if manager.pendingTransferCount > 0 {
                     Button {
@@ -146,39 +193,81 @@ struct WatchRootView: View {
         }
     }
 
-    // MARK: - 遛狗中三屏左右滑动（按 WatchLayoutSpec 动态配置按钮与指标）
+    // MARK: - 遛狗中动态页面编排（支持 Agent 自由排列 controls / quickLog / status）
 
     private var activeSessionView: some View {
-        TabView(selection: $activePage) {
-            controlsPage.tag(0)
-            quickLogPage.tag(1)
-            statusPage.tag(2)
+        let pages = manager.watchLayout.effectivePageOrder
+        return ZStack(alignment: .top) {
+            TabView(selection: $activePage) {
+                ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageKind in
+                    renderPage(pageKind)
+                        .tag(idx)
+                }
+            }
+            .tabViewStyle(.page)
+
+            if let toast = manager.statusToast, !isLuminanceReduced {
+                Text(toast)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.75), in: Capsule())
+                    .padding(.top, 2)
+                    .transition(.opacity)
+            }
         }
-        .tabViewStyle(.page)
+    }
+
+    @ViewBuilder
+    private func renderPage(_ kind: WatchPageKind) -> some View {
+        switch kind {
+        case .controls:
+            controlsPage
+        case .quickLog:
+            quickLogPage
+        case .status:
+            statusPage
+        }
+    }
+
+    private var displayedTimerText: String {
+        if isLuminanceReduced {
+            let mins = manager.elapsedSeconds / 60
+            return String(format: "%02d:--", mins)
+        }
+        return ChineseFormat.clockTimer(TimeInterval(manager.elapsedSeconds))
     }
 
     private var controlsPage: some View {
-        VStack(spacing: 8) {
-            Text(ChineseFormat.clockTimer(TimeInterval(manager.elapsedSeconds)))
-                .font(.system(size: 32, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(manager.hasAlertedPuppyCap ? .red : .primary)
+        let metrics = manager.watchLayout.primaryMetrics
+        let compact = manager.watchLayout.compactMetrics == true
+        return VStack(spacing: compact ? 5 : 8) {
+            if metrics.contains(.duration) || metrics.isEmpty {
+                Text(displayedTimerText)
+                    .font(.system(size: compact ? 26 : 32, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(manager.hasAlertedPuppyCap ? .red : .primary)
+            }
 
             HStack(spacing: 8) {
-                Text(ChineseFormat.distance(manager.distanceMeters))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                if manager.watchLayout.primaryMetrics.contains(.heartRate), manager.heartRateBPM > 0 {
+                if metrics.contains(.distance) {
+                    Text(ChineseFormat.distance(manager.distanceMeters))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                if metrics.contains(.heartRate), manager.heartRateBPM > 0 {
                     Label("\(Int(manager.heartRateBPM))", systemImage: "heart.fill")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.pink)
                 }
             }
 
-            if manager.selectedDog.puppyCapMinutes > 0 {
+            if metrics.contains(.puppyCap), manager.selectedDog.puppyCapMinutes > 0 {
                 let ratio = min(1.0, Double(manager.elapsedSeconds) / Double(manager.selectedDog.puppyCapMinutes * 60))
                 ProgressView(value: ratio)
-                    .tint(manager.hasAlertedPuppyCap ? .red : ultraOrange)
+                    .tint(manager.hasAlertedPuppyCap ? .red : themeAccent)
             }
 
             HStack(spacing: 8) {
@@ -189,8 +278,8 @@ struct WatchRootView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityLabel(manager.isPaused ? "继续遛狗" : "暂停遛狗")
 
-                // 防误触：弹出二次确认框后再结束
                 Button(role: .destructive) {
                     showEndConfirmSheet = true
                 } label: {
@@ -199,6 +288,7 @@ struct WatchRootView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
+                .accessibilityLabel("结束遛狗")
             }
         }
         .padding(.horizontal, 6)
@@ -211,9 +301,9 @@ struct WatchRootView: View {
 
         return VStack(spacing: 7) {
             HStack {
-                Text(ChineseFormat.clockTimer(TimeInterval(manager.elapsedSeconds)))
+                Text(displayedTimerText)
                     .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(ultraOrange)
+                    .foregroundStyle(themeAccent)
                 Spacer()
                 Text(ChineseFormat.distance(manager.distanceMeters))
                     .font(.caption2.monospacedDigit())
@@ -225,7 +315,7 @@ struct WatchRootView: View {
                     watchBigButton(kind)
                 }
             }
-            .frame(height: 74)
+            .frame(height: rest.count >= 2 ? 64 : 74)
 
             if !rest.isEmpty {
                 HStack(spacing: 6) {
@@ -240,13 +330,14 @@ struct WatchRootView: View {
 
     @ViewBuilder
     private func watchBigButton(_ kind: WatchQuickButtonKind) -> some View {
+        let baseLabel = manager.watchLayout.label(for: kind)
         switch kind {
         case .pee:
             Button { manager.logEvent(type: .pee) } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "drop.fill").font(.title3)
                     let c = manager.events.filter { $0.type == .pee }.count
-                    Text(c > 0 ? "尿 \(c)" : "尿尿").font(.caption.weight(.semibold))
+                    Text(c > 0 ? "\(baseLabel) \(c)" : baseLabel).font(.caption.weight(.semibold)).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -257,7 +348,7 @@ struct WatchRootView: View {
                 VStack(spacing: 4) {
                     Image(systemName: "leaf.fill").font(.title3)
                     let c = manager.events.filter { $0.type == .poop }.count
-                    Text(c > 0 ? "便 \(c)" : "便便").font(.caption.weight(.semibold))
+                    Text(c > 0 ? "\(baseLabel) \(c)" : baseLabel).font(.caption.weight(.semibold)).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -267,7 +358,7 @@ struct WatchRootView: View {
             Button { showSocialSheet = true } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "sparkles").font(.title3)
-                    Text("社会化").font(.caption.weight(.semibold))
+                    Text(baseLabel).font(.caption.weight(.semibold)).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -277,7 +368,7 @@ struct WatchRootView: View {
             Button { manager.logEvent(type: .note, note: "中途喝水") } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "cup.and.saucer.fill").font(.title3)
-                    Text("喝水").font(.caption.weight(.semibold))
+                    Text(baseLabel).font(.caption.weight(.semibold)).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -288,22 +379,23 @@ struct WatchRootView: View {
 
     @ViewBuilder
     private func watchCompactButton(_ kind: WatchQuickButtonKind) -> some View {
+        let baseLabel = manager.watchLayout.label(for: kind)
         switch kind {
         case .pee:
             Button { manager.logEvent(type: .pee) } label: {
-                Label("尿尿", systemImage: "drop.fill").font(.caption2).frame(maxWidth: .infinity)
+                Label(baseLabel, systemImage: "drop.fill").font(.caption2).lineLimit(1).frame(maxWidth: .infinity)
             }.buttonStyle(.bordered).tint(.blue)
         case .poop:
             Button { showStoolSheet = true } label: {
-                Label("便便", systemImage: "leaf.fill").font(.caption2).frame(maxWidth: .infinity)
+                Label(baseLabel, systemImage: "leaf.fill").font(.caption2).lineLimit(1).frame(maxWidth: .infinity)
             }.buttonStyle(.bordered).tint(.brown)
         case .social:
             Button { showSocialSheet = true } label: {
-                Label("社会化", systemImage: "sparkles").font(.caption2).frame(maxWidth: .infinity)
+                Label(baseLabel, systemImage: "sparkles").font(.caption2).lineLimit(1).frame(maxWidth: .infinity)
             }.buttonStyle(.bordered).tint(.purple)
         case .water:
             Button { manager.logEvent(type: .note, note: "中途喝水") } label: {
-                Label("喝水", systemImage: "cup.and.saucer.fill").font(.caption2).frame(maxWidth: .infinity)
+                Label(baseLabel, systemImage: "cup.and.saucer.fill").font(.caption2).lineLimit(1).frame(maxWidth: .infinity)
             }.buttonStyle(.bordered).tint(.teal)
         }
     }
@@ -317,5 +409,15 @@ struct WatchRootView: View {
             LabeledContent("人端心率", value: manager.heartRateBPM > 0 ? "\(Int(manager.heartRateBPM)) 次/分" : "—")
         }
         .font(.caption)
+    }
+
+    private func watchColor(hex: String) -> Color? {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else { return nil }
+        return Color(
+            red: Double((value >> 16) & 0xFF) / 255.0,
+            green: Double((value >> 8) & 0xFF) / 255.0,
+            blue: Double(value & 0xFF) / 255.0
+        )
     }
 }

@@ -3,6 +3,11 @@ import MapKit
 import SwiftData
 import SwiftUI
 
+private struct CachedWalkPolyline: Identifiable {
+    let id: UUID
+    let coords: [CLLocationCoordinate2D]
+}
+
 struct FootprintsAndTripsView: View {
     enum Mode: String, CaseIterable {
         case footprints = "足迹地图"
@@ -18,29 +23,27 @@ struct FootprintsAndTripsView: View {
     @Query(sort: \TripEntity.startDate, order: .reverse) private var trips: [TripEntity]
 
     @State private var mode: Mode = .footprints
-    @State private var camera: MapCameraPosition = .automatic
+    @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
+    @State private var hasAppliedInitialNearbyCamera = false
     @State private var selectedPlaceID: String?
     @State private var showCreateTripSheet = false
+
+    @State private var cachedClusters: [PlaceCluster] = []
+    @State private var cachedTripSuggestions: [TripSuggestion] = []
+    @State private var cachedPolylines: [CachedWalkPolyline] = []
 
     private var palette: DogWalkThemePalette {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
     }
 
-    private var walkDTOs: [WalkRecordDTO] {
-        walks.map { $0.toDTO() }
+    private var homeCoordKey: String {
+        "\(settings.homeLatitude ?? 999)-\(settings.homeLongitude ?? 999)"
     }
 
-    private var clusters: [PlaceCluster] {
-        PlaceClusterEngine.cluster(walks: walkDTOs)
-    }
-
-    private var tripSuggestions: [TripSuggestion] {
-        PlaceClusterEngine.detectTripSuggestions(
-            walks: walkDTOs,
-            existingTrips: trips.map { $0.toDTO() },
-            homeCenter: settings.homeCoordinate,
-            thresholdKm: settings.tripDistanceThresholdKm
-        )
+    private var refreshKey: String {
+        let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
+        let latestTrip = trips.first?.updatedAt.timeIntervalSince1970 ?? 0
+        return "\(walks.count)-\(latestWalk)-\(trips.count)-\(latestTrip)-\(homeCoordKey)-\(settings.tripDistanceThresholdKm)"
     }
 
     var body: some View {
@@ -76,8 +79,126 @@ struct FootprintsAndTripsView: View {
                 }
             }
             .sheet(isPresented: $showCreateTripSheet) {
-                CreateTripSheet(allWalks: walks)
+                CreateTripSheet(allWalks: walks, existingTrips: trips)
             }
+            .onAppear {
+                if !hasAppliedInitialNearbyCamera {
+                    applyNearbyCamera(animated: false)
+                }
+                if settings.homeCoordinate == nil && session.latestLocation == nil {
+                    session.requestCurrentLocationOnce()
+                }
+            }
+            .onChange(of: homeCoordKey) { _, _ in
+                if settings.homeCoordinate != nil {
+                    applyNearbyCamera(animated: true)
+                }
+            }
+            .onChange(of: session.latestLocation) { _, newLoc in
+                if !hasAppliedInitialNearbyCamera, let loc = newLoc {
+                    hasAppliedInitialNearbyCamera = true
+                    withAnimation {
+                        camera = .region(MKCoordinateRegion(
+                            center: loc.coordinate.wgs84ToMapDisplay,
+                            latitudinalMeters: 1600,
+                            longitudinalMeters: 1600
+                        ))
+                    }
+                }
+            }
+            .task(id: refreshKey) {
+                let summaries = walks.map { $0.toSummaryDTO() }
+                cachedClusters = PlaceClusterEngine.cluster(walks: summaries)
+                cachedTripSuggestions = PlaceClusterEngine.detectTripSuggestions(
+                    walks: summaries,
+                    existingTrips: trips.map { $0.toDTO() },
+                    homeCenter: settings.homeCoordinate,
+                    thresholdKm: settings.tripDistanceThresholdKm
+                )
+                // 仅对最近 60 条含轨迹的记录按每条 ≤80 点降采样用于总览叠加，避免上千条轨迹卡死 MapKit
+                var lines: [CachedWalkPolyline] = []
+                for walk in walks where walk.hasRoute {
+                    let sampled = GeoMath.downsample(points: walk.routePoints, maxPoints: 80)
+                    if sampled.count > 1 {
+                        lines.append(CachedWalkPolyline(
+                            id: walk.id,
+                            coords: sampled.map(\.mapDisplayCoordinate)
+                        ))
+                    }
+                    if lines.count >= 60 { break }
+                }
+                cachedPolylines = lines
+                if !hasAppliedInitialNearbyCamera {
+                    applyNearbyCamera(animated: false)
+                }
+            }
+        }
+    }
+
+    /// 默认定位到「附近 1.6 km」街道级视图（优先级：常住地 → 当前定位 → 最近一次带轨迹的遛狗），绝不默认摊开整张全国地图。
+    private func applyNearbyCamera(animated: Bool) {
+        let targetCoord: CLLocationCoordinate2D? = {
+            if let home = settings.homeCoordinate, home.isValid {
+                return home.mapDisplayCoordinate
+            }
+            if let loc = session.latestLocation {
+                return loc.coordinate.wgs84ToMapDisplay
+            }
+            if let recent = walks.first(where: { $0.geoBounds != nil })?.geoBounds?.center {
+                return recent.mapDisplayCoordinate
+            }
+            return nil
+        }()
+
+        guard let center = targetCoord else {
+            camera = .userLocation(fallback: .automatic)
+            return
+        }
+
+        hasAppliedInitialNearbyCamera = true
+        let region = MKCoordinateRegion(
+            center: center,
+            latitudinalMeters: 1600,
+            longitudinalMeters: 1600
+        )
+        if animated {
+            withAnimation { camera = .region(region) }
+        } else {
+            camera = .region(region)
+        }
+    }
+
+    private func applyOverviewCamera() {
+        var coords: [CLLocationCoordinate2D] = cachedClusters.compactMap { place in
+            place.centroid?.mapDisplayCoordinate
+        }
+        if let home = settings.homeCoordinate, home.isValid {
+            coords.append(home.mapDisplayCoordinate)
+        }
+        guard !coords.isEmpty else {
+            applyNearbyCamera(animated: true)
+            return
+        }
+        if coords.count == 1, let only = coords.first {
+            withAnimation {
+                camera = .region(MKCoordinateRegion(center: only, latitudinalMeters: 2000, longitudinalMeters: 2000))
+            }
+            return
+        }
+        let lats = coords.map(\.latitude)
+        let lons = coords.map(\.longitude)
+        let minLat = lats.min() ?? 0
+        let maxLat = lats.max() ?? 0
+        let minLon = lons.min() ?? 0
+        let maxLon = lons.max() ?? 0
+        withAnimation {
+            camera = .region(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2, longitude: (minLon + maxLon) / 2),
+                span: MKCoordinateSpan(
+                    latitudeDelta: max((maxLat - minLat) * 1.45, 0.015),
+                    longitudeDelta: max((maxLon - minLon) * 1.45, 0.015)
+                )
+            ))
         }
     }
 
@@ -86,106 +207,162 @@ struct FootprintsAndTripsView: View {
     private var footprintsContent: some View {
         ScrollView {
             VStack(spacing: 14) {
-                // 全轨迹叠加总地图
-                Map(position: $camera) {
-                    ForEach(walks) { walk in
-                        let coords = walk.routePoints.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-                        if coords.count > 1 {
-                            MapPolyline(coordinates: coords)
-                                .stroke(Color.accentColor.opacity(0.85), style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                ZStack(alignment: .bottomTrailing) {
+                    Map(position: $camera) {
+                        UserAnnotation()
+
+                        ForEach(cachedPolylines) { line in
+                            MapPolyline(coordinates: line.coords)
+                                .stroke(palette.accent.opacity(0.85), style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                        }
+
+                        if let home = settings.homeCoordinate, home.isValid {
+                            Annotation(
+                                settings.homeLabel.isEmpty ? "家" : settings.homeLabel,
+                                coordinate: home.mapDisplayCoordinate
+                            ) {
+                                Button {
+                                    selectedPlaceID = nil
+                                    applyNearbyCamera(animated: true)
+                                } label: {
+                                    HomeMapPinView()
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        ForEach(cachedClusters) { place in
+                            if let centroid = place.centroid {
+                                let displayCoord = centroid.mapDisplayCoordinate
+                                Annotation(place.title, coordinate: displayCoord) {
+                                    Button {
+                                        selectedPlaceID = place.id
+                                        withAnimation {
+                                            camera = .region(MKCoordinateRegion(
+                                                center: displayCoord,
+                                                latitudinalMeters: 1200,
+                                                longitudinalMeters: 1200
+                                            ))
+                                        }
+                                    } label: {
+                                        Text("\(place.visitCount)")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(selectedPlaceID == place.id ? .white : palette.onAccent)
+                                            .frame(width: 26, height: 26)
+                                            .background(selectedPlaceID == place.id ? Color.orange : palette.accent, in: Circle())
+                                            .overlay(Circle().stroke(.white, lineWidth: 2))
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("\(place.title)，去过 \(place.visitCount) 次")
+                                }
+                            }
                         }
                     }
-                    ForEach(clusters) { place in
-                        Annotation(place.title, coordinate: CLLocationCoordinate2D(latitude: place.centroid.latitude, longitude: place.centroid.longitude)) {
+                    .mapStyle(.standard(elevation: .realistic))
+                    .mapControls {
+                        MapUserLocationButton()
+                        MapCompass()
+                        MapScaleView()
+                    }
+
+                    // 右下角「附近 / 全景」快捷视角切换
+                    HStack(spacing: 6) {
+                        Button {
+                            selectedPlaceID = nil
+                            applyNearbyCamera(animated: true)
+                        } label: {
+                            Label(settings.homeCoordinate != nil ? "家附近" : "附近", systemImage: settings.homeCoordinate != nil ? "house.fill" : "location.fill")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(.ultraThinMaterial, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        if cachedClusters.count >= 2 || (cachedClusters.count >= 1 && settings.homeCoordinate != nil) {
                             Button {
-                                selectedPlaceID = place.id
-                                withAnimation {
-                                    camera = .region(MKCoordinateRegion(
-                                        center: CLLocationCoordinate2D(latitude: place.centroid.latitude, longitude: place.centroid.longitude),
-                                        span: MKCoordinateSpan(latitudeDelta: 0.015, longitudeDelta: 0.015)
-                                    ))
-                                }
+                                applyOverviewCamera()
                             } label: {
-                                VStack(spacing: 2) {
-                                    Text("\(place.visitCount)")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(.white)
-                                        .frame(width: 24, height: 24)
-                                        .background(selectedPlaceID == place.id ? Color.orange : Color.accentColor, in: Circle())
-                                        .overlay(Circle().stroke(.white, lineWidth: 2))
-                                }
+                                Label("全景", systemImage: "globe.asia.australia")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(.ultraThinMaterial, in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .padding(10)
                 }
-                .mapStyle(.standard(elevation: .realistic))
-                .frame(height: 300)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .frame(height: 320)
+                .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
 
-                // 总览数字
                 HStack(spacing: 10) {
-                    footprintMetric(title: "去过地点", value: "\(clusters.count) 处", icon: "mappin.and.ellipse")
+                    footprintMetric(title: "去过地点", value: "\(cachedClusters.count) 处", icon: "mappin.and.ellipse")
                     let cities = Set(walks.compactMap { $0.cityName?.isEmpty == false ? $0.cityName : nil })
                     footprintMetric(title: "解锁城市", value: "\(cities.count) 座", icon: "building.2")
                     let totalKm = walks.reduce(0.0) { $0 + $1.distanceMeters }
                     footprintMetric(title: "累计里程", value: ChineseFormat.distance(totalKm), icon: "figure.walk")
                 }
 
-                // 地点聚类列表
                 VStack(alignment: .leading, spacing: 10) {
                     Text("带狗狗去过的地方")
                         .font(.headline)
+                        .foregroundStyle(palette.primaryText)
                         .padding(.top, 4)
 
-                    if clusters.isEmpty {
+                    if cachedClusters.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: "map")
                                 .font(.title)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.secondaryText)
                             Text("带狗出门记录几次轨迹后，这里会自动汇总去过的每个公园和城市。")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.secondaryText)
                                 .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 28)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                        .warmCard(palette, padding: 14)
                     } else {
-                        ForEach(clusters) { place in
+                        ForEach(cachedClusters) { place in
                             Button {
                                 selectedPlaceID = place.id
-                                withAnimation {
-                                    camera = .region(MKCoordinateRegion(
-                                        center: CLLocationCoordinate2D(latitude: place.centroid.latitude, longitude: place.centroid.longitude),
-                                        span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
-                                    ))
+                                if let centroid = place.centroid {
+                                    withAnimation {
+                                        camera = .region(MKCoordinateRegion(
+                                            center: centroid.mapDisplayCoordinate,
+                                            latitudinalMeters: 1200,
+                                            longitudinalMeters: 1200
+                                        ))
+                                    }
                                 }
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: "mappin.circle.fill")
                                         .font(.title2)
-                                        .foregroundStyle(selectedPlaceID == place.id ? Color.orange : Color.accentColor)
+                                        .foregroundStyle(selectedPlaceID == place.id ? Color.orange : palette.accent)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(place.title)
                                             .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
+                                            .foregroundStyle(palette.primaryText)
                                         Text([place.city, "最近 \(ChineseFormat.shortMonthDay(place.lastVisited))", ChineseFormat.distance(place.totalDistanceMeters)]
                                             .compactMap { $0 }
                                             .joined(separator: " · "))
                                             .font(.caption)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(palette.secondaryText)
                                     }
                                     Spacer()
                                     Text("去过 \(place.visitCount) 次")
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
-                                        .background(Color.accentColor.opacity(0.12), in: Capsule())
-                                        .foregroundStyle(Color.accentColor)
+                                        .background(palette.accent.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(palette.accent)
                                 }
-                                .padding(14)
-                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                                .warmCard(palette, padding: 14)
                             }
                             .buttonStyle(.plain)
                         }
@@ -200,9 +377,10 @@ struct FootprintsAndTripsView: View {
         VStack(alignment: .leading, spacing: 4) {
             Label(title, systemImage: icon)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
             Text(value)
                 .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
@@ -215,8 +393,8 @@ struct FootprintsAndTripsView: View {
     private var tripsContent: some View {
         ScrollView {
             VStack(spacing: 14) {
-                if !tripSuggestions.isEmpty {
-                    ForEach(tripSuggestions) { suggestion in
+                if !cachedTripSuggestions.isEmpty {
+                    ForEach(cachedTripSuggestions) { suggestion in
                         tripSuggestionCard(suggestion)
                     }
                 }
@@ -225,23 +403,31 @@ struct FootprintsAndTripsView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "suitcase.rolling")
                             .font(.largeTitle)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondaryText)
                         Text("还没有狗狗旅行日记")
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.primaryText)
                         Text("在「设置」里标记常住地后，带狗去离家超过 \(Int(settings.tripDistanceThresholdKm)) 公里的地方会自动建议创建旅行，也可以点右上角手动新建。")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondaryText)
                             .multilineTextAlignment(.center)
-                        Button("新建一次旅行") {
+                        Button {
                             showCreateTripSheet = true
+                        } label: {
+                            Text("新建一次旅行")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                                .background(palette.accent, in: Capsule())
+                                .foregroundStyle(palette.onAccent)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.plain)
                         .padding(.top, 4)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 36)
-                    .padding(.horizontal, 20)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                    .padding(.vertical, 30)
+                    .padding(.horizontal, 16)
+                    .warmCard(palette)
                 } else {
                     ForEach(trips) { trip in
                         NavigationLink {
@@ -249,7 +435,8 @@ struct FootprintsAndTripsView: View {
                         } label: {
                             TripSummaryCard(
                                 trip: trip,
-                                linkedWalks: walks.filter { trip.walkIDs.contains($0.id) || $0.tripID == trip.id }
+                                linkedWalks: walks.filter { trip.walkIDs.contains($0.id) || $0.tripID == trip.id },
+                                palette: palette
                             )
                         }
                         .buttonStyle(.plain)
@@ -271,6 +458,7 @@ struct FootprintsAndTripsView: View {
             }
             Text("带狗狗去了「\(suggestion.suggestedTitle)」，包含 \(suggestion.matchingWalkIDs.count) 次遛狗轨迹，要整理成一篇旅行日记吗？")
                 .font(.subheadline)
+                .foregroundStyle(palette.primaryText)
             Button("一键创建「\(suggestion.suggestedTitle)」") {
                 let trip = TripEntity(
                     title: suggestion.suggestedTitle,
@@ -281,43 +469,49 @@ struct FootprintsAndTripsView: View {
                 )
                 context.insert(trip)
                 for walk in walks where suggestion.matchingWalkIDs.contains(walk.id) {
+                    if let oldID = walk.tripID, let oldTrip = trips.first(where: { $0.id == oldID }) {
+                        oldTrip.walkIDs.removeAll { $0 == walk.id }
+                        oldTrip.updatedAt = .now
+                    }
                     walk.tripID = trip.id
+                    walk.updatedAt = .now
                 }
-                try? context.save()
+                _ = PersistenceHelper.save(context)
                 session.afterDataChanged(context: context)
             }
             .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.orange.opacity(0.3), lineWidth: 1))
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous).stroke(Color.orange.opacity(0.32), lineWidth: 1))
     }
 }
 
 struct TripSummaryCard: View {
     let trip: TripEntity
     let linkedWalks: [WalkEntity]
+    let palette: DogWalkThemePalette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(trip.title)
                     .font(.headline)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.primaryText)
                 Spacer()
                 if let city = trip.city, !city.isEmpty {
                     Text(city)
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
+                        .background(palette.accent.opacity(0.14), in: Capsule())
+                        .foregroundStyle(palette.accent)
                 }
             }
             Text("\(ChineseFormat.fullDate(trip.startDate)) – \(ChineseFormat.shortMonthDay(trip.endDate))")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
 
             HStack(spacing: 14) {
                 Label("\(linkedWalks.count) 次遛狗", systemImage: "figure.walk")
@@ -326,18 +520,19 @@ struct TripSummaryCard: View {
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(palette.secondaryText.opacity(0.6))
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
         }
-        .padding(15)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .warmCard(palette, padding: 15)
     }
 }
 
 struct CreateTripSheet: View {
     let allWalks: [WalkEntity]
+    let existingTrips: [TripEntity]
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(WalkSessionManager.self) private var session
@@ -364,6 +559,11 @@ struct CreateTripSheet: View {
             }
             .navigationTitle("新建旅行日记")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: startDate) { _, newStart in
+                if endDate < newStart {
+                    endDate = newStart
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -371,17 +571,27 @@ struct CreateTripSheet: View {
                         let startOfFirst = ChineseFormat.calendar.startOfDay(for: startDate)
                         let endOfLast = ChineseFormat.calendar.date(byAdding: .day, value: 1, to: ChineseFormat.calendar.startOfDay(for: endDate)) ?? endDate
                         let autoWalks = allWalks.filter { $0.startDate >= startOfFirst && $0.startDate < endOfLast }
+                        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedCity = city.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
                         let trip = TripEntity(
-                            title: title.isEmpty ? "带狗旅行" : title,
+                            title: trimmedTitle.isEmpty ? "带狗旅行" : trimmedTitle,
                             startDate: startDate,
-                            endDate: endDate,
-                            city: city.isEmpty ? nil : city,
-                            note: note.isEmpty ? nil : note,
+                            endDate: max(startDate, endDate),
+                            city: trimmedCity.isEmpty ? nil : trimmedCity,
+                            note: trimmedNote.isEmpty ? nil : trimmedNote,
                             walkIDs: autoWalks.map(\.id)
                         )
                         context.insert(trip)
-                        for w in autoWalks { w.tripID = trip.id }
-                        try? context.save()
+                        for w in autoWalks {
+                            if let oldID = w.tripID, let oldTrip = existingTrips.first(where: { $0.id == oldID }) {
+                                oldTrip.walkIDs.removeAll { $0 == w.id }
+                                oldTrip.updatedAt = .now
+                            }
+                            w.tripID = trip.id
+                            w.updatedAt = .now
+                        }
+                        _ = PersistenceHelper.save(context)
                         session.afterDataChanged(context: context)
                         dismiss()
                     }

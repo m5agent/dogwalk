@@ -3,39 +3,74 @@ import DogWalkCore
 import SwiftData
 import SwiftUI
 
-/// 看兽医前一键导出近 14 天肠胃排泄、性状与体重一页摘要图（纯本机渲染）。
+/// 看兽医前一键导出近 14 天肠胃排泄、性状与体重一页摘要图（纯本机渲染，强制浅色白底确保清晰可打印）。
 struct VetSummarySheet: View {
     let dog: DogEntity
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppSettingsStore.self) private var settings
+
+    @Query(sort: \DogEntity.createdAt) private var allDogs: [DogEntity]
     @Query(sort: \WalkEntity.startDate, order: .reverse) private var walks: [WalkEntity]
     @Query(sort: \WalkEventEntity.timestamp, order: .reverse) private var allEvents: [WalkEventEntity]
     @Query(sort: \WeightEntryEntity.date) private var allWeights: [WeightEntryEntity]
 
     @State private var renderedImage: UIImage?
 
+    private var palette: DogWalkThemePalette {
+        DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
+    }
+
+    private var allowUnassigned: Bool {
+        allDogs.count <= 1
+    }
+
     private var cutoff14Days: Date {
         ChineseFormat.calendar.date(byAdding: .day, value: -13, to: ChineseFormat.calendar.startOfDay(for: .now)) ?? .distantPast
     }
 
     private var recentWalks: [WalkEntity] {
-        walks.filter { ($0.dogIDs.contains(dog.id) || $0.dogIDs.isEmpty) && $0.startDate >= cutoff14Days }
+        walks.filter {
+            ($0.dogIDs.contains(dog.id) || (allowUnassigned && $0.dogIDs.isEmpty)) &&
+            $0.startDate >= cutoff14Days
+        }
     }
 
     private var recentPoops: [WalkEventEntity] {
-        allEvents.filter { $0.type == .poop && ($0.dogID == dog.id || $0.dogID == nil) && $0.timestamp >= cutoff14Days }
+        allEvents.filter {
+            $0.type == .poop &&
+            ($0.dogID == dog.id || (allowUnassigned && $0.dogID == nil)) &&
+            $0.timestamp >= cutoff14Days
+        }
     }
 
     private var recentPees: [WalkEventEntity] {
-        allEvents.filter { $0.type == .pee && ($0.dogID == dog.id || $0.dogID == nil) && $0.timestamp >= cutoff14Days }
+        allEvents.filter {
+            $0.type == .pee &&
+            ($0.dogID == dog.id || (allowUnassigned && $0.dogID == nil)) &&
+            $0.timestamp >= cutoff14Days
+        }
     }
 
     private var dogWeights: [WeightEntryEntity] {
         allWeights.filter { $0.dogID == dog.id }
     }
 
-    private var softOrLiquidCount: Int {
-        recentPoops.filter { ($0.stoolScore ?? 0) >= 5 }.count
+    private var softOrLiquidPoops: [WalkEventEntity] {
+        recentPoops.filter { ($0.stoolScore ?? 0) >= 5 }
+    }
+
+    /// 展示最新 10 条便便，并额外补全任何在 14 天内但跌出前 10 条的偏软/稀便（≥5 分），确保兽医不错过关键异常！
+    private var displayedPoops: [WalkEventEntity] {
+        let top10 = Array(recentPoops.prefix(10))
+        let top10IDs = Set(top10.map(\.id))
+        let olderAbnormal = softOrLiquidPoops.filter { !top10IDs.contains($0.id) }
+        return (top10 + olderAbnormal).sorted { $0.timestamp > $1.timestamp }
+    }
+
+    private var renderKey: String {
+        "\(dog.id.uuidString)-\(recentWalks.count)-\(recentPoops.count)-\(recentPees.count)-\(dogWeights.count)"
     }
 
     var body: some View {
@@ -44,7 +79,8 @@ struct VetSummarySheet: View {
                 VStack(spacing: 16) {
                     reportSheetView
                         .background(Color.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .environment(\.colorScheme, .light)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
 
                     if let renderedImage {
@@ -56,25 +92,30 @@ struct VetSummarySheet: View {
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 14)
-                                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
-                                .foregroundStyle(.white)
+                                .background(palette.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .foregroundStyle(palette.onAccent)
                         }
                     }
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(palette.canvas.ignoresSafeArea())
             .navigationTitle("兽医就诊摘要（近 14 天）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
-            .onAppear { renderImage() }
+            .task(id: renderKey) {
+                renderImage()
+            }
         }
     }
 
     private var reportSheetView: some View {
         let age = ExerciseGoalEngine.ageInfo(birthday: dog.birthday)
+        let displayed = displayedPoops
+        let omittedCount = max(0, recentPoops.count - displayed.count)
+
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
@@ -95,24 +136,24 @@ struct VetSummarySheet: View {
 
             Divider()
 
-            HStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 summaryBox("最新体重", dogWeights.last.map { ChineseFormat.weight($0.kg) } ?? "未记录")
-                summaryBox("14天便便", "\(recentPoops.count) 次")
-                summaryBox("偏软/稀便(≥5分)", "\(softOrLiquidCount) 次", highlight: softOrLiquidCount > 0)
-                summaryBox("14天遛狗", "\(recentWalks.count) 次")
+                summaryBox("14 天便便", "\(recentPoops.count) 次")
+                summaryBox("偏软 / 稀便（≥5 分）", "\(softOrLiquidPoops.count) 次", highlight: !softOrLiquidPoops.isEmpty)
+                summaryBox("14 天遛狗", "\(recentWalks.count) 次")
             }
 
-            // 便便记录明细（最多展示近 10 条）
+            // 便便记录明细（最新 10 条 + 全部偏软/稀便异常记录）
             VStack(alignment: .leading, spacing: 6) {
-                Text("近期便便记录（最新 10 条，1–7 性状标准）")
+                Text("近期便便记录（1–7 性状标准，含全部 ≥5 分异常）")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.black)
-                if recentPoops.isEmpty {
+                if displayed.isEmpty {
                     Text("近 14 天暂无便便记录。")
                         .font(.caption)
                         .foregroundStyle(.gray)
                 } else {
-                    ForEach(recentPoops.prefix(10)) { ev in
+                    ForEach(displayed) { ev in
                         HStack {
                             Text(ChineseFormat.dateTime(ev.timestamp))
                                 .font(.caption.monospacedDigit())
@@ -132,16 +173,63 @@ struct VetSummarySheet: View {
                                 .foregroundStyle(.gray)
                         }
                     }
+                    if omittedCount > 0 {
+                        Text("另有 \(omittedCount) 条更早正常便便记录未展开。")
+                            .font(.caption2)
+                            .foregroundStyle(.gray)
+                            .padding(.top, 2)
+                    }
                 }
             }
 
-            // 体重历史明细
+            // 体重走势图与历史明细
             if !dogWeights.isEmpty {
                 Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("体重记录（最新 6 条）")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("体重走势与记录（最新 6 条）")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.black)
+
+                    if dogWeights.count >= 2 {
+                        Chart(dogWeights.suffix(12)) { entry in
+                            LineMark(
+                                x: .value("日期", entry.date),
+                                y: .value("体重", entry.kg)
+                            )
+                            .interpolationMethod(.catmullRom)
+                            .foregroundStyle(Color(hex: "#27855B")!)
+                            PointMark(
+                                x: .value("日期", entry.date),
+                                y: .value("体重", entry.kg)
+                            )
+                            .foregroundStyle(Color(hex: "#27855B")!)
+                        }
+                        .chartXAxis {
+                            AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                                AxisValueLabel {
+                                    if let d = value.as(Date.self) {
+                                        Text(ChineseFormat.shortMonthDay(d))
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.gray)
+                                    }
+                                }
+                            }
+                        }
+                        .chartYAxis {
+                            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
+                                AxisGridLine()
+                                AxisValueLabel {
+                                    if let kg = value.as(Double.self) {
+                                        Text(String(format: "%.1f", kg))
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.gray)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(height: 92)
+                    }
+
                     ForEach(dogWeights.reversed().prefix(6)) { w in
                         HStack {
                             Text(ChineseFormat.fullDate(w.date))
@@ -169,15 +257,18 @@ struct VetSummarySheet: View {
 
     private func summaryBox(_ title: String, _ value: String, highlight: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption2).foregroundStyle(.gray)
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.gray)
+                .lineLimit(1)
             Text(value)
-                .font(.caption.bold().monospacedDigit())
+                .font(.subheadline.bold().monospacedDigit())
                 .foregroundStyle(highlight ? .orange : .black)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
+        .padding(10)
         .background(Color(white: 0.96), in: RoundedRectangle(cornerRadius: 8))
     }
 
@@ -187,6 +278,7 @@ struct VetSummarySheet: View {
             content: reportSheetView
                 .frame(width: 390)
                 .background(Color.white)
+                .environment(\.colorScheme, .light)
                 .environment(\.locale, ChineseFormat.locale)
         )
         renderer.scale = 3.0

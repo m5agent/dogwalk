@@ -1,0 +1,124 @@
+import Foundation
+
+/// Watch ↔ iPhone 镜像通道（`HKWorkoutSession.sendToRemoteWorkoutSession` 与 `WCSession`）共用状态包。
+public struct MirrorWalkLivePayload: Codable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case watchState
+        case phoneCommand
+    }
+
+    public enum Command: String, Codable, Sendable {
+        case togglePause
+        case endWalk
+        case discardWalk
+        case logEvent
+    }
+
+    public var kind: Kind
+    public var walkID: UUID?
+    public var state: String?
+    public var startDate: Date?
+    public var elapsedSeconds: Int?
+    public var distanceMeters: Double?
+    public var dogID: UUID?
+    public var dogName: String?
+    public var puppyCapMinutes: Int?
+    public var events: [WalkEventDTO]?
+    public var command: Command?
+    public var singleEvent: WalkEventDTO?
+    public var finishNote: String?
+
+    public init(
+        kind: Kind,
+        walkID: UUID? = nil,
+        state: String? = nil,
+        startDate: Date? = nil,
+        elapsedSeconds: Int? = nil,
+        distanceMeters: Double? = nil,
+        dogID: UUID? = nil,
+        dogName: String? = nil,
+        puppyCapMinutes: Int? = nil,
+        events: [WalkEventDTO]? = nil,
+        command: Command? = nil,
+        singleEvent: WalkEventDTO? = nil,
+        finishNote: String? = nil
+    ) {
+        self.kind = kind
+        self.walkID = walkID
+        self.state = state
+        self.startDate = startDate
+        self.elapsedSeconds = elapsedSeconds
+        self.distanceMeters = distanceMeters
+        self.dogID = dogID
+        self.dogName = dogName
+        self.puppyCapMinutes = puppyCapMinutes
+        self.events = events
+        self.command = command
+        self.singleEvent = singleEvent
+        self.finishNote = finishNote
+    }
+}
+
+#if os(iOS) && canImport(AppIntents)
+import AppIntents
+import WidgetKit
+
+/// 双 Target 共享控制中心 / 锁屏小组件 / Live Activity 交互意图。
+/// 置于 DogWalkCore 确保 `DogWalk` 与 `DogWalkWidgets` 均包含同一符号，解决 iOS 18+/26 控制中心唤起主 App 的 Target 归属要求。
+
+public struct WidgetStartWalkControlIntent: AppIntent {
+    public static let title: LocalizedStringResource = "开始遛狗"
+    public static let description = IntentDescription("一键打开「带狗去」并开始记录遛狗轨迹。")
+    public static let openAppWhenRun: Bool = true
+
+    public init() {}
+
+    public func perform() async throws -> some IntentResult {
+        PendingWalkCommand.enqueue(PendingWalkCommand(action: .startWalk))
+        return .result()
+    }
+}
+
+public struct WidgetLogPeeControlIntent: AppIntent {
+    public static let title: LocalizedStringResource = "快捷记尿尿"
+    public static let description = IntentDescription("无需解锁进入 App，直接记录一次狗狗尿尿。")
+    public static let openAppWhenRun: Bool = false
+
+    public init() {}
+
+    public func perform() async throws -> some IntentResult {
+        PendingWalkCommand.enqueue(PendingWalkCommand(action: .logPee))
+        var snap = WidgetWalkSnapshot.load()
+        snap.lastPeeDate = .now
+        snap.updatedAt = .now
+        snap.save()
+        WidgetCenter.shared.reloadAllTimelines()
+        Self.postDarwinNotification()
+        return .result()
+    }
+
+    static func postDarwinNotification() {
+        let name = CFNotificationName("com.yunxuanwu.dogwalk.pendingCommand" as CFString)
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), name, nil, nil, true)
+    }
+}
+
+public struct WidgetLogPoopControlIntent: AppIntent {
+    public static let title: LocalizedStringResource = "快捷记便便"
+    public static let description = IntentDescription("无需解锁进入 App，直接记录一次狗狗便便。")
+    public static let openAppWhenRun: Bool = false
+
+    public init() {}
+
+    public func perform() async throws -> some IntentResult {
+        PendingWalkCommand.enqueue(PendingWalkCommand(action: .logPoop))
+        var snap = WidgetWalkSnapshot.load()
+        snap.lastPoopDate = .now
+        snap.updatedAt = .now
+        snap.save()
+        WidgetCenter.shared.reloadAllTimelines()
+        WidgetLogPeeControlIntent.postDarwinNotification()
+        return .result()
+    }
+}
+#endif

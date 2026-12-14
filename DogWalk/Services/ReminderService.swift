@@ -3,14 +3,18 @@ import Foundation
 import UserNotifications
 
 @MainActor
-final class ReminderService {
+final class ReminderService: NSObject {
     static let shared = ReminderService()
 
     private enum Identifier {
-        static let dailyUnwalked = "com.yunxuanwu.dogwalk.reminder.unwalked"
+        static let dailyUnwalkedPrefix = "com.yunxuanwu.dogwalk.reminder.unwalked."
         static let poopOverdue = "com.yunxuanwu.dogwalk.reminder.poopOverdue"
         static let puppyCap = "com.yunxuanwu.dogwalk.reminder.puppyCap"
         static let autoEnd = "com.yunxuanwu.dogwalk.reminder.autoEnd"
+    }
+
+    func configureForegroundPresentation() {
+        UNUserNotificationCenter.current().delegate = self
     }
 
     func requestPermissionIfNeeded() async -> Bool {
@@ -29,31 +33,42 @@ final class ReminderService {
         lastPoopDate: Date?
     ) async {
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [Identifier.dailyUnwalked, Identifier.poopOverdue])
+        var staleIDs = (0..<14).map { "\(Identifier.dailyUnwalkedPrefix)\($0)" }
+        staleIDs.append(Identifier.poopOverdue)
+        staleIDs.append("com.yunxuanwu.dogwalk.reminder.unwalked") // 清理旧版单日 ID
+        center.removePendingNotificationRequests(withIdentifiers: staleIDs)
+
+        // 仅在至少开启了一项提醒时才向用户申请通知权限，避免关闭提醒时仍弹窗打扰
+        guard settings.unwalkedReminderEnabled || settings.poopOverdueReminderEnabled else {
+            return
+        }
 
         let granted = await requestPermissionIfNeeded()
         guard granted else { return }
 
-        // 1. 每日未遛提醒：若今天还没遛，定在今天指定时刻；今天已遛则定在明天。
+        let cal = ChineseFormat.calendar
+
+        // 1. 每日未遛提醒：滚动排定未来 7 天（当天已遛或已过设定时刻则从明天起排），确保多日未打开 App 依然每日提醒
         if settings.unwalkedReminderEnabled {
-            var comps = Calendar.current.dateComponents([.year, .month, .day], from: .now)
-            comps.hour = settings.unwalkedReminderHour
-            comps.minute = settings.unwalkedReminderMinute
-            if var target = Calendar.current.date(from: comps) {
-                if walkedToday || target <= .now {
-                    target = Calendar.current.date(byAdding: .day, value: 1, to: target) ?? target
+            var baseComps = cal.dateComponents([.year, .month, .day], from: .now)
+            baseComps.hour = settings.unwalkedReminderHour
+            baseComps.minute = settings.unwalkedReminderMinute
+            if let todayTarget = cal.date(from: baseComps) {
+                let startOffset = (walkedToday || todayTarget <= .now) ? 1 : 0
+                for dayOffset in startOffset..<(startOffset + 7) {
+                    guard let fireDate = cal.date(byAdding: .day, value: dayOffset, to: todayTarget) else { continue }
+                    let triggerComps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
+                    let content = UNMutableNotificationContent()
+                    content.title = "今天还没带 \(dogName) 遛弯"
+                    content.body = "记得出门走一圈，或在「带狗去」里记录今天的外出。"
+                    content.sound = .default
+                    let req = UNNotificationRequest(
+                        identifier: "\(Identifier.dailyUnwalkedPrefix)\(dayOffset)",
+                        content: content,
+                        trigger: UNCalendarNotificationTrigger(dateMatching: triggerComps, repeats: false)
+                    )
+                    try? await center.add(req)
                 }
-                let triggerComps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: target)
-                let content = UNMutableNotificationContent()
-                content.title = "今天还没带 \(dogName) 遛弯"
-                content.body = "记得出门走一圈，或在「带狗去」里记录今天的外出。"
-                content.sound = .default
-                let req = UNNotificationRequest(
-                    identifier: Identifier.dailyUnwalked,
-                    content: content,
-                    trigger: UNCalendarNotificationTrigger(dateMatching: triggerComps, repeats: false)
-                )
-                try? await center.add(req)
             }
         }
 
@@ -104,5 +119,14 @@ final class ReminderService {
             trigger: nil
         )
         try? await UNUserNotificationCenter.current().add(req)
+    }
+}
+
+extension ReminderService: UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
     }
 }

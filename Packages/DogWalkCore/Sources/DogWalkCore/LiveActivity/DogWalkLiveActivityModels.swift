@@ -43,6 +43,19 @@ public struct WidgetWalkSnapshot: Codable, Sendable {
         self.updatedAt = updatedAt
     }
 
+    /// 跨午夜安全口径：若快照生成于昨日之前，今日次数与时长自动归零，避免次日显示昨日数据。
+    public func effectiveTodayWalkCount(at date: Date = .now) -> Int {
+        ChineseFormat.calendar.isDate(updatedAt, inSameDayAs: date) ? todayWalkCount : 0
+    }
+
+    public func effectiveTodayActiveSeconds(at date: Date = .now) -> Int {
+        ChineseFormat.calendar.isDate(updatedAt, inSameDayAs: date) ? todayActiveSeconds : 0
+    }
+
+    public func effectiveTodayMinutes(at date: Date = .now) -> Int {
+        effectiveTodayActiveSeconds(at: date) / 60
+    }
+
     public static let userDefaultsKey = "dogwalk.widget.snapshot.v1"
     public static let pendingCommandKey = "dogwalk.widget.pendingCommand.v1"
 
@@ -64,11 +77,10 @@ public struct WidgetWalkSnapshot: Codable, Sendable {
 }
 
 /// 跨进程控制命令（由控制中心 / 锁屏小组件 / 快捷指令投递给主 App）。
+/// 优先以 App Group 内独立 UUID 文件原子投递，彻底消除跨进程 UserDefaults 读-改-写竞态。
 public struct PendingWalkCommand: Codable, Sendable {
     public enum Action: String, Codable, Sendable {
         case startWalk
-        case togglePause
-        case endWalk
         case logPee
         case logPoop
     }
@@ -96,7 +108,22 @@ public struct PendingWalkCommand: Codable, Sendable {
         self.createdAt = createdAt
     }
 
+    private static func commandDirectoryURL() -> URL? {
+        guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: DogWalkSchema.appGroupID) else {
+            return nil
+        }
+        let dir = group.appendingPathComponent("PendingCommands", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     public static func enqueue(_ command: PendingWalkCommand, defaults: UserDefaults? = UserDefaults(suiteName: DogWalkSchema.appGroupID)) {
+        if let dir = commandDirectoryURL(),
+           let data = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(command) {
+            let fileURL = dir.appendingPathComponent("\(command.id.uuidString).json")
+            try? data.write(to: fileURL, options: .atomic)
+            return
+        }
         let store = defaults ?? .standard
         var existing = dequeueAll(defaults: store, clear: false)
         existing.append(command)
@@ -106,17 +133,31 @@ public struct PendingWalkCommand: Codable, Sendable {
     }
 
     public static func dequeueAll(defaults: UserDefaults? = UserDefaults(suiteName: DogWalkSchema.appGroupID), clear: Bool = true) -> [PendingWalkCommand] {
-        let store = defaults ?? .standard
-        defer {
-            if clear {
-                store.removeObject(forKey: WidgetWalkSnapshot.pendingCommandKey)
+        var result: [PendingWalkCommand] = []
+        let decoder = DogWalkJSON.makeDecoder()
+
+        if let dir = commandDirectoryURL(),
+           let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for file in files where file.pathExtension == "json" {
+                if let data = try? Data(contentsOf: file),
+                   let cmd = try? decoder.decode(PendingWalkCommand.self, from: data) {
+                    result.append(cmd)
+                }
+                if clear {
+                    try? FileManager.default.removeItem(at: file)
+                }
             }
         }
-        guard let data = store.data(forKey: WidgetWalkSnapshot.pendingCommandKey),
-              let decoded = try? DogWalkJSON.makeDecoder().decode([PendingWalkCommand].self, from: data) else {
-            return []
+
+        let store = defaults ?? .standard
+        if let data = store.data(forKey: WidgetWalkSnapshot.pendingCommandKey),
+           let decoded = try? decoder.decode([PendingWalkCommand].self, from: data) {
+            result.append(contentsOf: decoded)
         }
-        return decoded
+        if clear {
+            store.removeObject(forKey: WidgetWalkSnapshot.pendingCommandKey)
+        }
+        return result.sorted { $0.createdAt < $1.createdAt }
     }
 }
 
@@ -126,6 +167,8 @@ import ActivityKit
 public struct DogWalkActivityAttributes: ActivityAttributes, Sendable {
     public struct ContentState: Codable, Hashable, Sendable {
         public var elapsedSeconds: Int
+        /// 非暂停时传入「等效计时起点」（`Date.now - elapsedSeconds`），供 Widget 用原生 `Text(timerInterval:)` 零轮询丝滑走字。
+        public var timerReferenceDate: Date?
         public var distanceMeters: Double
         public var isPaused: Bool
         public var peeCount: Int
@@ -135,6 +178,7 @@ public struct DogWalkActivityAttributes: ActivityAttributes, Sendable {
 
         public init(
             elapsedSeconds: Int,
+            timerReferenceDate: Date? = nil,
             distanceMeters: Double,
             isPaused: Bool,
             peeCount: Int,
@@ -143,6 +187,7 @@ public struct DogWalkActivityAttributes: ActivityAttributes, Sendable {
             sourceLabel: String
         ) {
             self.elapsedSeconds = elapsedSeconds
+            self.timerReferenceDate = timerReferenceDate
             self.distanceMeters = distanceMeters
             self.isPaused = isPaused
             self.peeCount = peeCount

@@ -20,12 +20,12 @@ final class HealthKitManager {
         HKHealthStore.isHealthDataAvailable()
     }
 
+    /// 仅申请本 App 实际读取并展示的最小权限集合（移除了未使用的 activeEnergyBurned）。
     private var readTypes: Set<HKObjectType> {
         [
             HKObjectType.workoutType(),
             HKSeriesType.workoutRoute(),
             HKQuantityType(.distanceWalkingRunning),
-            HKQuantityType(.activeEnergyBurned),
             HKQuantityType(.heartRate)
         ]
     }
@@ -70,6 +70,7 @@ final class HealthKitManager {
         endDate: Date,
         distanceMeters: Double,
         points: [RoutePoint],
+        pauseIntervals: [DateInterval] = [],
         writeMode: HealthKitWorkoutWriteMode = .otherProtectVO2
     ) async -> UUID? {
         guard isAvailable, writeMode != .localOnly else { return nil }
@@ -89,6 +90,22 @@ final class HealthKitManager {
                 )
                 try await builder.addSamples([sample])
             }
+
+            if !pauseIntervals.isEmpty {
+                var hkEvents: [HKWorkoutEvent] = []
+                for interval in pauseIntervals {
+                    let clampedStart = max(startDate, min(endDate, interval.start))
+                    let clampedEnd = max(clampedStart, min(endDate, interval.end))
+                    if clampedEnd > clampedStart {
+                        hkEvents.append(HKWorkoutEvent(type: .pause, dateInterval: DateInterval(start: clampedStart, duration: 0), metadata: nil))
+                        hkEvents.append(HKWorkoutEvent(type: .resume, dateInterval: DateInterval(start: clampedEnd, duration: 0), metadata: nil))
+                    }
+                }
+                if !hkEvents.isEmpty {
+                    try await builder.addWorkoutEvents(hkEvents)
+                }
+            }
+
             let metadata: [String: Any] = [
                 DogWalkSchema.workoutWalkIDMetadataKey: walkID.uuidString,
                 DogWalkSchema.workoutDogIDsMetadataKey: dogIDs.map(\.uuidString).joined(separator: ","),
@@ -100,17 +117,23 @@ final class HealthKitManager {
 
             if points.count > 1 {
                 let routeBuilder = HKWorkoutRouteBuilder(healthStore: store, device: .local())
-                let clLocations: [CLLocation] = points.map { p in
-                    CLLocation(
+                let clLocations: [CLLocation] = points.compactMap { p in
+                    guard GeoCoordinate(latitude: p.latitude, longitude: p.longitude).isValid else { return nil }
+                    let rawDate = startDate.addingTimeInterval(p.timestampOffsetSeconds)
+                    let clampedDate = max(startDate, min(endDate, rawDate))
+                    let hasAlt = p.altitude?.isFinite == true
+                    return CLLocation(
                         coordinate: CLLocationCoordinate2D(latitude: p.latitude, longitude: p.longitude),
-                        altitude: p.altitude ?? 0,
+                        altitude: hasAlt ? (p.altitude ?? 0) : 0,
                         horizontalAccuracy: max(1, p.horizontalAccuracy),
-                        verticalAccuracy: 10,
-                        timestamp: startDate.addingTimeInterval(p.timestampOffsetSeconds)
+                        verticalAccuracy: hasAlt ? 10 : -1,
+                        timestamp: clampedDate
                     )
                 }
-                try await routeBuilder.insertRouteData(clLocations)
-                try await routeBuilder.finishRoute(with: workout, metadata: metadata)
+                if !clLocations.isEmpty {
+                    try await routeBuilder.insertRouteData(clLocations)
+                    _ = try await routeBuilder.finishRoute(with: workout, metadata: metadata)
+                }
             }
             return workout.uuid
         } catch {
@@ -119,23 +142,33 @@ final class HealthKitManager {
         }
     }
 
-    /// 读取最近 N 天的 Apple 健康户外步行记录，用于历史回补导入。
+    /// 读取最近 N 天的 Apple 健康户外步行及本应用以 `.other`（护 VO2 Max）写入的训练，用于历史回补与丢包兜底。
     func loadRecentWalkingWorkouts(days: Int = 30) async {
         guard isAvailable else { return }
         isLoading = true
         defer { isLoading = false }
 
-        let start = Calendar.current.date(byAdding: .day, value: -days, to: .now) ?? .distantPast
-        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+        let start = ChineseFormat.calendar.date(byAdding: .day, value: -days, to: .now) ?? .distantPast
+        let datePredicate = HKQuery.predicateForSamples(withStart: start, end: nil, options: .strictStartDate)
+        let typePredicate = NSCompoundPredicate(orPredicateWithSubpredicates: [
             HKQuery.predicateForWorkouts(with: .walking),
-            HKQuery.predicateForSamples(withStart: start, end: nil, options: .strictStartDate)
+            HKQuery.predicateForWorkouts(with: .other)
         ])
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [typePredicate, datePredicate])
 
         do {
-            recentWalkingWorkouts = try await fetchWorkouts(predicate: predicate)
+            let all = try await fetchWorkouts(predicate: predicate)
+            // `.walking` 全部保留；`.other` 仅保留带有本 App 标识或户外标记的记录，避免混入室内力量训练
+            recentWalkingWorkouts = all.filter { w in
+                if w.workoutActivityType == .walking { return true }
+                if w.metadata?[DogWalkSchema.workoutWalkIDMetadataKey] != nil { return true }
+                if w.sourceRevision.source.bundleIdentifier.hasPrefix("com.yunxuanwu.dogwalk") { return true }
+                if let indoor = w.metadata?[HKMetadataKeyIndoorWorkout] as? Bool, indoor == false { return true }
+                return false
+            }
             lastError = nil
         } catch {
-            lastError = "读取 Apple 健康步行记录失败：\(error.localizedDescription)"
+            lastError = "读取 Apple 健康记录失败：\(error.localizedDescription)"
         }
     }
 
@@ -161,7 +194,8 @@ final class HealthKitManager {
             cityName: nil,
             note: "从 Apple 健康（\(workout.sourceRevision.source.name)）导入",
             events: [],
-            points: coords
+            points: coords,
+            bounds: GeoMath.bounds(for: coords)
         )
     }
 
@@ -178,70 +212,42 @@ final class HealthKitManager {
     }
 
     private func fetchWorkouts(predicate: NSPredicate) async throws -> [HKWorkout] {
-        try await withCheckedThrowingContinuation { continuation in
-            let query = HKSampleQuery(
-                sampleType: HKObjectType.workoutType(),
-                predicate: predicate,
-                limit: HKObjectQueryNoLimit,
-                sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)]
-            ) { _, samples, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: (samples as? [HKWorkout]) ?? [])
-                }
-            }
-            store.execute(query)
-        }
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.workout(predicate)],
+            sortDescriptors: []
+        )
+        let results = try await descriptor.result(for: store)
+        return results.sorted { $0.startDate > $1.startDate }
     }
 
+    /// 使用现代 Swift 并发 `HKWorkoutRouteQueryDescriptor` 拼接全部路线段（消除数据竞争且不截断多段路线）。
     private func routePoints(for workout: HKWorkout) async throws -> [RoutePoint] {
-        let routes = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[HKWorkoutRoute], Error>) in
-            let query = HKSampleQuery(
-                sampleType: HKSeriesType.workoutRoute(),
-                predicate: HKQuery.predicateForObjects(from: workout),
-                limit: HKObjectQueryNoLimit,
-                sortDescriptors: nil
-            ) { _, samples, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: (samples as? [HKWorkoutRoute]) ?? [])
-                }
-            }
-            store.execute(query)
-        }
-        guard let route = routes.first else { return [] }
+        let routeDescriptor = HKSampleQueryDescriptor(
+            predicates: [.sample(type: HKSeriesType.workoutRoute(), predicate: HKQuery.predicateForObjects(from: workout))],
+            sortDescriptors: []
+        )
+        let routes = try await routeDescriptor.result(for: store)
+            .compactMap { $0 as? HKWorkoutRoute }
+            .sorted { $0.startDate < $1.startDate }
+        guard !routes.isEmpty else { return [] }
 
-        let locations = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[CLLocation], Error>) in
-            var collected: [CLLocation] = []
-            var finished = false
-            let query = HKWorkoutRouteQuery(route: route) { _, batch, done, error in
-                if finished { return }
-                if let error {
-                    finished = true
-                    continuation.resume(throwing: error)
-                    return
-                }
-                if let batch {
-                    collected.append(contentsOf: batch)
-                }
-                if done {
-                    finished = true
-                    continuation.resume(returning: collected)
-                }
+        var allLocations: [CLLocation] = []
+        for route in routes {
+            let query = HKWorkoutRouteQueryDescriptor(route)
+            for try await location in query.results(for: store) {
+                allLocations.append(location)
             }
-            store.execute(query)
         }
+        allLocations.sort { $0.timestamp < $1.timestamp }
 
         let start = workout.startDate
-        return GeoMath.thin(points: locations.map { loc in
+        return GeoMath.thin(points: allLocations.map { loc in
             RoutePoint(
                 timestampOffsetSeconds: max(0, loc.timestamp.timeIntervalSince(start)),
                 latitude: loc.coordinate.latitude,
                 longitude: loc.coordinate.longitude,
                 horizontalAccuracy: loc.horizontalAccuracy,
-                altitude: loc.altitude
+                altitude: loc.verticalAccuracy >= 0 ? loc.altitude : nil
             )
         })
     }

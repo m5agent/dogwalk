@@ -5,14 +5,19 @@
 	<key>CFBundleDisplayName</key>
 	<string>带狗去</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>读取 Apple 健康（HealthKit）中的心率与步行数据，仅在本机展示参考。</string>
+	<string>读取 Apple 健康（HealthKit）中的心率与步行距离数据，仅在本机展示参考。</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>将 Apple Watch 上记录的遛狗步行训练与 GPS 路线写入 Apple 健康（HealthKit）。</string>
+	<string>按你的设置将 Apple Watch 记录的遛狗训练（默认「其他体能训练」以保护有氧适能，或户外步行）、卡路里与 GPS 路线写入 Apple 健康（HealthKit）。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>在 Apple Watch 上独立记录遛狗 GPS 轨迹与排泄打点位置。</string>
-	<key>UIBackgroundModes</key>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>在抬腕息屏或仅本机定位模式下持续记录遛狗 GPS 轨迹，避免路线中断。</string>
+	<key>WKBackgroundModes</key>
 	<array>
 		<string>workout-processing</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
 		<string>location</string>
 	</array>
 	<key>WKApplication</key>

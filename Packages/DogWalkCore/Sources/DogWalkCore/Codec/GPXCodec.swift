@@ -1,6 +1,8 @@
 import Foundation
 
 public enum GPXCodec {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
     public enum GPXError: Error, LocalizedError {
         case emptyTrack
         case invalidXML
@@ -29,7 +31,8 @@ public enum GPXCodec {
 
         // 导出的事件点作为 GPX Waypoint
         for event in walk.events {
-            guard let lat = event.latitude, let lon = event.longitude else { continue }
+            guard let lat = event.latitude, let lon = event.longitude,
+                  GeoCoordinate(latitude: lat, longitude: lon).isValid else { continue }
             lines.append(#"  <wpt lat="\#(formatCoord(lat))" lon="\#(formatCoord(lon))">"#)
             lines.append("    <time>\(formatter.string(from: event.timestamp))</time>")
             lines.append("    <name>\(xmlEscape(event.type.displayName))</name>")
@@ -44,10 +47,11 @@ public enum GPXCodec {
         lines.append("    <name>\(title)</name>")
         lines.append("    <trkseg>")
         for point in walk.points {
+            guard GeoCoordinate(latitude: point.latitude, longitude: point.longitude).isValid else { continue }
             let pointDate = walk.startDate.addingTimeInterval(point.timestampOffsetSeconds)
             lines.append(#"      <trkpt lat="\#(formatCoord(point.latitude))" lon="\#(formatCoord(point.longitude))">"#)
-            if let alt = point.altitude {
-                lines.append("        <ele>\(String(format: "%.1f", alt))</ele>")
+            if let alt = point.altitude, alt.isFinite {
+                lines.append("        <ele>\(String(format: "%.1f", locale: posixLocale, alt))</ele>")
             }
             lines.append("        <time>\(formatter.string(from: pointDate))</time>")
             lines.append("      </trkpt>")
@@ -61,47 +65,75 @@ public enum GPXCodec {
     public static func parseGPX(data: Data, defaultWalkerName: String = "外部导入") throws -> WalkRecordDTO {
         let delegate = GPXParserDelegate()
         let parser = XMLParser(data: data)
+        parser.shouldProcessNamespaces = true
+        parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
         guard parser.parse() else {
             throw GPXError.invalidXML
         }
-        guard !delegate.rawPoints.isEmpty else {
+        let segments = delegate.segments.filter { !$0.isEmpty }
+        let flatRaw = segments.flatMap { $0 }
+        guard !flatRaw.isEmpty else {
             throw GPXError.emptyTrack
         }
 
-        let sortedRaw = delegate.rawPoints.sorted { ($0.time ?? .distantPast) < ($1.time ?? .distantPast) }
-        let start = sortedRaw.first?.time ?? Date()
-        let end = sortedRaw.last?.time ?? start
+        // 仅当全部点均有时间戳时按时间排序；混合缺失时间戳时保持原顺序，避免 .distantPast 破坏时间轴
+        let allHaveTime = flatRaw.allSatisfy { $0.time != nil }
+        let orderedSegments: [[GPXParserDelegate.RawPoint]] = allHaveTime
+            ? segments.map { $0.sorted { ($0.time ?? .distantPast) < ($1.time ?? .distantPast) } }
+            : segments
 
-        let points: [RoutePoint] = sortedRaw.enumerated().map { idx, raw in
-            let offset: Double
-            if let t = raw.time {
-                offset = max(0, t.timeIntervalSince(start))
-            } else {
-                offset = Double(idx * 5)
+        let allTimed = orderedSegments.flatMap { $0 }.compactMap(\.time)
+        let start = allTimed.min() ?? Date()
+        let end = allTimed.max() ?? start
+
+        var allPoints: [RoutePoint] = []
+        var totalDistance = 0.0
+        var lastOffset = 0.0
+        var pointIndex = 0
+
+        for seg in orderedSegments {
+            var segPoints: [RoutePoint] = []
+            for raw in seg {
+                let offset: Double
+                if let t = raw.time {
+                    offset = max(0, t.timeIntervalSince(start))
+                    lastOffset = max(lastOffset, offset)
+                } else {
+                    offset = pointIndex == 0 ? 0 : (lastOffset + 5)
+                    lastOffset = offset
+                }
+                let pt = RoutePoint(
+                    timestampOffsetSeconds: offset,
+                    latitude: raw.lat,
+                    longitude: raw.lon,
+                    horizontalAccuracy: 10,
+                    altitude: raw.ele
+                )
+                segPoints.append(pt)
+                allPoints.append(pt)
+                pointIndex += 1
             }
-            return RoutePoint(
-                timestampOffsetSeconds: offset,
-                latitude: raw.lat,
-                longitude: raw.lon,
-                horizontalAccuracy: 10,
-                altitude: raw.ele
-            )
+            totalDistance += GeoMath.totalDistanceMeters(points: segPoints)
         }
 
-        let distance = GeoMath.totalDistanceMeters(points: points)
-        let activeSeconds = max(Int(end.timeIntervalSince(start)), points.count > 1 ? Int(points.last!.timestampOffsetSeconds) : 0)
+        let activeSeconds = max(Int(end.timeIntervalSince(start)), Int(lastOffset.rounded()))
         let walkID = UUID()
 
         let events: [WalkEventDTO] = delegate.waypoints.compactMap { wp in
             let type = WalkEventType(rawValue: wp.type ?? "") ?? .note
+            let resolvedNote: String? = {
+                if let desc = wp.desc, !desc.isEmpty { return desc }
+                if let name = wp.name, !name.isEmpty, name != type.displayName { return name }
+                return nil
+            }()
             return WalkEventDTO(
                 walkID: walkID,
                 type: type,
                 timestamp: wp.time ?? start,
                 latitude: wp.lat,
                 longitude: wp.lon,
-                note: wp.desc ?? wp.name
+                note: resolvedNote
             )
         }
 
@@ -109,22 +141,28 @@ public enum GPXCodec {
             id: walkID,
             startDate: start,
             endDate: end > start ? end : start.addingTimeInterval(Double(activeSeconds)),
-            activeSeconds: activeSeconds,
-            distanceMeters: distance,
+            activeSeconds: max(1, activeSeconds),
+            distanceMeters: totalDistance,
             source: .importFile,
             walkerName: defaultWalkerName,
-            placeName: delegate.trackName,
+            placeName: delegate.trackName ?? delegate.metadataName,
             events: events,
-            points: points
+            points: allPoints,
+            bounds: GeoMath.bounds(for: allPoints)
         )
     }
 
     private static func formatCoord(_ value: Double) -> String {
-        String(format: "%.6f", value)
+        String(format: "%.6f", locale: posixLocale, value)
     }
 
     private static func xmlEscape(_ text: String) -> String {
-        text
+        // 剥离 XML 1.0 非法控制字符
+        let safeScalars = text.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            return v == 0x09 || v == 0x0A || v == 0x0D || v >= 0x20
+        }
+        return String(String.UnicodeScalarView(safeScalars))
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
@@ -151,32 +189,27 @@ private final class GPXParserDelegate: NSObject, XMLParserDelegate {
     }
 
     var trackName: String?
-    var rawPoints: [RawPoint] = []
+    var metadataName: String?
+    var segments: [[RawPoint]] = []
     var waypoints: [RawWaypoint] = []
 
-    private var currentElement = ""
+    private var elementStack: [String] = []
     private var currentText = ""
-    private var insideTrkpt = false
-    private var insideWpt = false
-    private var insideTrk = false
+    private var extensionDepth = 0
+    private var currentSegment: [RawPoint] = []
     private var currentPoint: RawPoint?
     private var currentWaypoint: RawWaypoint?
 
-    private let isoFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-
-    private let isoStandard: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
+    private func localName(_ elementName: String) -> String {
+        if let idx = elementName.lastIndex(of: ":") {
+            return String(elementName[elementName.index(after: idx)...])
+        }
+        return elementName
+    }
 
     private func parseDate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return isoFractional.date(from: trimmed) ?? isoStandard.date(from: trimmed)
+        return DogWalkJSON.parseISO8601(trimmed)
     }
 
     func parser(
@@ -186,21 +219,29 @@ private final class GPXParserDelegate: NSObject, XMLParserDelegate {
         qualifiedName qName: String?,
         attributes attributeDict: [String: String] = [:]
     ) {
-        currentElement = elementName
+        let name = localName(elementName)
+        elementStack.append(name)
         currentText = ""
-        switch elementName {
-        case "trk":
-            insideTrk = true
-        case "trkpt":
+
+        if name == "extensions" {
+            extensionDepth += 1
+            return
+        }
+        guard extensionDepth == 0 else { return }
+
+        switch name {
+        case "trkseg":
+            currentSegment = []
+        case "trkpt", "rtept":
             if let latStr = attributeDict["lat"], let lonStr = attributeDict["lon"],
-               let lat = Double(latStr), let lon = Double(lonStr) {
-                insideTrkpt = true
+               let lat = Double(latStr), let lon = Double(lonStr),
+               GeoCoordinate(latitude: lat, longitude: lon).isValid {
                 currentPoint = RawPoint(lat: lat, lon: lon)
             }
         case "wpt":
             if let latStr = attributeDict["lat"], let lonStr = attributeDict["lon"],
-               let lat = Double(latStr), let lon = Double(lonStr) {
-                insideWpt = true
+               let lat = Double(latStr), let lon = Double(lonStr),
+               GeoCoordinate(latitude: lat, longitude: lon).isValid {
                 currentWaypoint = RawWaypoint(lat: lat, lon: lon)
             }
         default:
@@ -209,7 +250,15 @@ private final class GPXParserDelegate: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        currentText += string
+        if extensionDepth == 0 {
+            currentText += string
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+        if extensionDepth == 0, let str = String(data: CDATABlock, encoding: .utf8) {
+            currentText += str
+        }
     }
 
     func parser(
@@ -218,30 +267,45 @@ private final class GPXParserDelegate: NSObject, XMLParserDelegate {
         namespaceURI: String?,
         qualifiedName qName: String?
     ) {
+        let name = localName(elementName)
+        let parent = elementStack.count >= 2 ? elementStack[elementStack.count - 2] : nil
         let trimmed = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if insideTrkpt {
-            switch elementName {
+
+        defer {
+            if !elementStack.isEmpty { elementStack.removeLast() }
+            currentText = ""
+        }
+
+        if name == "extensions" {
+            extensionDepth = max(0, extensionDepth - 1)
+            return
+        }
+        guard extensionDepth == 0 else { return }
+
+        if currentPoint != nil {
+            switch name {
             case "ele":
-                currentPoint?.ele = Double(trimmed)
+                if let val = Double(trimmed), val.isFinite {
+                    currentPoint?.ele = val
+                }
             case "time":
                 currentPoint?.time = parseDate(trimmed)
-            case "trkpt":
+            case "trkpt", "rtept":
                 if let p = currentPoint {
-                    rawPoints.append(p)
+                    currentSegment.append(p)
                 }
                 currentPoint = nil
-                insideTrkpt = false
             default:
                 break
             }
-        } else if insideWpt {
-            switch elementName {
+        } else if currentWaypoint != nil {
+            switch name {
             case "name":
-                currentWaypoint?.name = trimmed
+                if !trimmed.isEmpty { currentWaypoint?.name = trimmed }
             case "desc":
-                currentWaypoint?.desc = trimmed
+                if !trimmed.isEmpty { currentWaypoint?.desc = trimmed }
             case "type":
-                currentWaypoint?.type = trimmed
+                if !trimmed.isEmpty { currentWaypoint?.type = trimmed }
             case "time":
                 currentWaypoint?.time = parseDate(trimmed)
             case "wpt":
@@ -249,17 +313,27 @@ private final class GPXParserDelegate: NSObject, XMLParserDelegate {
                     waypoints.append(wp)
                 }
                 currentWaypoint = nil
-                insideWpt = false
             default:
                 break
             }
-        } else if insideTrk {
-            if elementName == "name", trackName == nil, !trimmed.isEmpty {
-                trackName = trimmed
-            } else if elementName == "trk" {
-                insideTrk = false
+        } else {
+            switch name {
+            case "trkseg", "rte":
+                if !currentSegment.isEmpty {
+                    segments.append(currentSegment)
+                    currentSegment = []
+                }
+            case "name":
+                if !trimmed.isEmpty {
+                    if parent == "trk" || parent == "rte", trackName == nil {
+                        trackName = trimmed
+                    } else if parent == "metadata", metadataName == nil {
+                        metadataName = trimmed
+                    }
+                }
+            default:
+                break
             }
         }
-        currentText = ""
     }
 }

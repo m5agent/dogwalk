@@ -1,8 +1,37 @@
 import Foundation
 
-// MARK: - 1. 高温烫爪与气象微提示估算引擎（通用兽医经验参考）
+// MARK: - 1. 气象与地面防烫爪 / 防冻爪建议引擎（适配 Apple WeatherKit 实时天气）
+
+public enum WalkWeatherCondition: String, Codable, Hashable, Sendable {
+    case clear
+    case mostlyClear
+    case partlyCloudy
+    case cloudy
+    case fog
+    case rain
+    case heavyRain
+    case thunderstorm
+    case snow
+    case freezing
+
+    public static func fromWMOCode(_ code: Int) -> WalkWeatherCondition {
+        switch code {
+        case 0: return .clear
+        case 1: return .mostlyClear
+        case 2: return .partlyCloudy
+        case 3: return .cloudy
+        case 45, 48: return .fog
+        case 51...65, 80...82: return .rain
+        case 66, 67: return .freezing
+        case 71...77, 85, 86: return .snow
+        case 95...99: return .thunderstorm
+        default: return .cloudy
+        }
+    }
+}
 
 public enum PawHeatRiskLevel: String, Codable, Sendable {
+    case freezingSnow
     case cool
     case comfortable
     case warmCaution
@@ -11,6 +40,7 @@ public enum PawHeatRiskLevel: String, Codable, Sendable {
 
     public var badgeTitle: String {
         switch self {
+        case .freezingSnow: "低温防冻爪"
         case .cool: "微凉舒适"
         case .comfortable: "适宜出门"
         case .warmCaution: "偏热注意补水"
@@ -21,6 +51,7 @@ public enum PawHeatRiskLevel: String, Codable, Sendable {
 
     public var systemImage: String {
         switch self {
+        case .freezingSnow: "snowflake"
         case .cool: "wind"
         case .comfortable: "sun.max.fill"
         case .warmCaution: "thermometer.medium"
@@ -34,8 +65,13 @@ public struct WalkWeatherSnapshot: Codable, Hashable, Sendable {
     public var temperatureC: Double
     public var apparentTemperatureC: Double
     public var relativeHumidity: Int
+    public var condition: WalkWeatherCondition
+    /// 保留 WMO 码以兼容历史快照与测试
     public var weatherCode: Int
     public var isDaylight: Bool
+    public var uvIndex: Int?
+    public var conditionDescription: String?
+    public var symbolName: String?
     public var fetchedAt: Date
     public var locationLabel: String?
 
@@ -43,16 +79,24 @@ public struct WalkWeatherSnapshot: Codable, Hashable, Sendable {
         temperatureC: Double,
         apparentTemperatureC: Double,
         relativeHumidity: Int,
-        weatherCode: Int,
+        condition: WalkWeatherCondition? = nil,
+        weatherCode: Int = 0,
         isDaylight: Bool,
+        uvIndex: Int? = nil,
+        conditionDescription: String? = nil,
+        symbolName: String? = nil,
         fetchedAt: Date = .now,
         locationLabel: String? = nil
     ) {
         self.temperatureC = temperatureC
         self.apparentTemperatureC = apparentTemperatureC
         self.relativeHumidity = relativeHumidity
+        self.condition = condition ?? WalkWeatherCondition.fromWMOCode(weatherCode)
         self.weatherCode = weatherCode
         self.isDaylight = isDaylight
+        self.uvIndex = uvIndex
+        self.conditionDescription = conditionDescription
+        self.symbolName = symbolName
         self.fetchedAt = fetchedAt
         self.locationLabel = locationLabel
     }
@@ -60,62 +104,90 @@ public struct WalkWeatherSnapshot: Codable, Hashable, Sendable {
 
 public struct PawHeatAdvice: Equatable, Sendable {
     public let level: PawHeatRiskLevel
-    /// 基于气温与晴/阴日照的柏油路面经验估算（明确标注为参考值，非实测地温）。
+    /// 基于气温、晴阴日照与紫外线的柏油路面经验估算（明确标注为参考值，夜间不报地温烫爪）。
     public let estimatedAsphaltC: Int?
     public let headline: String
     public let detail: String
 }
 
 public enum PawHeatAdvisor {
-    /// WMO 天气码判定是否降水或雷雨
-    public static func isRainy(weatherCode: Int) -> Bool {
-        (51...67).contains(weatherCode) || (80...82).contains(weatherCode) || (95...99).contains(weatherCode)
+    public static func isRainy(_ condition: WalkWeatherCondition) -> Bool {
+        condition == .rain || condition == .heavyRain || condition == .thunderstorm
     }
 
-    public static func isSunnyClear(weatherCode: Int) -> Bool {
-        weatherCode == 0 || weatherCode == 1 || weatherCode == 2
+    public static func isSnowOrFreezing(_ condition: WalkWeatherCondition) -> Bool {
+        condition == .snow || condition == .freezing
     }
 
     public static func evaluate(_ snapshot: WalkWeatherSnapshot) -> PawHeatAdvice {
         let temp = Int(snapshot.temperatureC.rounded())
+        let apparent = Int(snapshot.apparentTemperatureC.rounded())
 
-        if isRainy(weatherCode: snapshot.weatherCode) {
+        // 1. 降雪、冻雨或严寒冰冻天气
+        if isSnowOrFreezing(snapshot.condition) || snapshot.temperatureC <= 0 {
+            return PawHeatAdvice(
+                level: .freezingSnow,
+                estimatedAsphaltC: nil,
+                headline: "\(temp)°C · 低温或冰雪路面，注意防冻爪与融雪盐",
+                detail: "缩短单次在外停留时间，避开撒过融雪剂的路面，回家及时用温水擦洗并吹干爪缝。"
+            )
+        }
+
+        // 2. 降水或雷雨天气
+        if isRainy(snapshot.condition) {
+            let rainLabel = snapshot.condition == .thunderstorm ? "雷雨" : (snapshot.condition == .heavyRain ? "大雨" : "有雨")
             return PawHeatAdvice(
                 level: .rainy,
                 estimatedAsphaltC: nil,
-                headline: "\(temp)°C · 有雨，出门备好擦脚毛巾",
-                detail: "湿滑路面放慢脚步，回家及时吹干脚缝与肚皮，幼犬避免着凉。"
+                headline: "\(temp)°C · \(rainLabel)，出门备好擦脚毛巾",
+                detail: snapshot.condition == .thunderstorm
+                    ? "雷雨天气易引起狗狗应激，建议暂缓出门或缩短如厕后尽快返家。"
+                    : "湿滑路面放慢脚步，回家及时吹干脚缝与肚皮，幼犬避免着凉。"
             )
         }
 
-        let asphaltBoost: Double
-        if !snapshot.isDaylight {
-            asphaltBoost = 2
-        } else if snapshot.weatherCode == 0 || snapshot.weatherCode == 1 {
-            asphaltBoost = 22
-        } else if snapshot.weatherCode == 2 {
-            asphaltBoost = 12
+        // 3. 日间柏油路面烫爪估算（Berens/兽医经验：晴天直晒柏油路通常比气温高 24–27°C）
+        if snapshot.isDaylight {
+            var asphaltBoost: Double
+            switch snapshot.condition {
+            case .clear, .mostlyClear:
+                asphaltBoost = (snapshot.uvIndex ?? 5) >= 7 ? 27 : 25
+            case .partlyCloudy:
+                asphaltBoost = 15
+            case .cloudy, .fog:
+                asphaltBoost = 7
+            default:
+                asphaltBoost = 6
+            }
+            let estimatedAsphalt = Int((snapshot.temperatureC + asphaltBoost).rounded())
+
+            if snapshot.temperatureC >= 30 || (snapshot.temperatureC >= 24 && estimatedAsphalt >= 50) {
+                return PawHeatAdvice(
+                    level: .hotDanger,
+                    estimatedAsphaltC: estimatedAsphalt,
+                    headline: "\(temp)°C · 柏油路估算约 \(estimatedAsphalt)°C，注意防烫爪",
+                    detail: "建议选树荫或草地、改在早晚凉爽时段出门并随身带水（地温为经验估算，出门前可用手背贴地 5 秒实测）。"
+                )
+            }
+
+            if snapshot.temperatureC >= 26 || (snapshot.temperatureC >= 22 && estimatedAsphalt >= 43) {
+                return PawHeatAdvice(
+                    level: .warmCaution,
+                    estimatedAsphaltC: estimatedAsphalt,
+                    headline: "\(temp)°C · 偏暖（估算路面约 \(estimatedAsphalt)°C）",
+                    detail: "优先走阴凉路与草坪，带好便携饮水，高能量犬兴奋玩耍后注意及时降速散热。"
+                )
+            }
         } else {
-            asphaltBoost = 6
-        }
-        let estimatedAsphalt = Int((snapshot.temperatureC + asphaltBoost).rounded())
-
-        if snapshot.temperatureC >= 30 || (snapshot.isDaylight && snapshot.temperatureC >= 25 && estimatedAsphalt >= 51) {
-            return PawHeatAdvice(
-                level: .hotDanger,
-                estimatedAsphaltC: estimatedAsphalt,
-                headline: "\(temp)°C · 柏油路估算约 \(estimatedAsphalt)°C，注意防烫爪",
-                detail: "建议选树荫或草地、改在早晚凉爽时段出门并随身带水（地温为经验估算，出门前可用手背贴地 5 秒实测）。"
-            )
-        }
-
-        if snapshot.temperatureC >= 26 || (snapshot.isDaylight && snapshot.temperatureC >= 23 && estimatedAsphalt >= 44) {
-            return PawHeatAdvice(
-                level: .warmCaution,
-                estimatedAsphaltC: estimatedAsphalt,
-                headline: "\(temp)°C · 偏暖（估算路面约 \(estimatedAsphalt)°C）",
-                detail: "优先走阴凉路与草坪，带好便携饮水，边牧兴奋后注意及时降速散热。"
-            )
+            // 4. 夜间无直射日照：按闷热/中暑风险提示，不误报“32°C 柏油路烫爪”
+            if snapshot.temperatureC >= 30 || snapshot.apparentTemperatureC >= 33 {
+                return PawHeatAdvice(
+                    level: .warmCaution,
+                    estimatedAsphaltC: nil,
+                    headline: "\(temp)°C · 夜间闷热（体感 \(apparent)°C），注意防中暑补水",
+                    detail: "虽无日晒烫爪风险，但高湿高温下狗狗散热慢，建议放慢节奏、随身带水并留意喘气频率。"
+                )
+            }
         }
 
         if snapshot.temperatureC < 10 {
@@ -123,7 +195,7 @@ public enum PawHeatAdvisor {
                 level: .cool,
                 estimatedAsphaltC: nil,
                 headline: "\(temp)°C · 天气偏凉，适合轻快散步",
-                detail: "幼犬毛量尚未完全丰厚，风大时注意控制在外停留时间。"
+                detail: "幼犬及短毛犬毛量相对薄，风大时注意控制在外停留时间。"
             )
         }
 
@@ -131,12 +203,12 @@ public enum PawHeatAdvisor {
             level: .comfortable,
             estimatedAsphaltC: nil,
             headline: "\(temp)°C · 温度舒适，非常适合出门遛弯",
-            detail: "体感 \(Int(snapshot.apparentTemperatureC.rounded()))°C，湿度 \(snapshot.relativeHumidity)%，尽情享受散步时光。"
+            detail: "体感 \(apparent)°C，湿度 \(snapshot.relativeHumidity)%，尽情享受散步时光。"
         )
     }
 }
 
-// MARK: - 2. 统计分析引擎（周 / 月 / 按狗统计 + 无压力累计里程碑 + 兽医 14 天肠胃摘要）
+// MARK: - 2. 统计分析引擎（周 / 月 / 按狗统计 + 无压力累计里程碑）
 
 public enum StatsPeriod: String, CaseIterable, Sendable, Identifiable {
     case week = "近 7 天"
@@ -184,10 +256,12 @@ public enum WalkAnalyticsEngine {
         events: [WalkEventDTO],
         dogID: UUID?,
         period: StatsPeriod,
-        referenceDate: Date = .now
+        referenceDate: Date = .now,
+        includeUnassignedWhenFilteringDog: Bool = false
     ) -> WalkAnalyticsReport {
         let cal = ChineseFormat.calendar
         let startOfToday = cal.startOfDay(for: referenceDate)
+        let endOfToday = cal.date(byAdding: .day, value: 1, to: startOfToday) ?? referenceDate.addingTimeInterval(86400)
 
         let cutoff: Date?
         let bucketDays: Int
@@ -204,14 +278,20 @@ public enum WalkAnalyticsEngine {
         }
 
         let filteredWalks = walks.filter { w in
-            let dogOK = dogID == nil || w.dogIDs.contains(dogID!) || w.dogIDs.isEmpty
-            let dateOK = cutoff == nil || w.startDate >= cutoff!
+            let dogOK: Bool = {
+                guard let dogID else { return true }
+                return w.dogIDs.contains(dogID) || (includeUnassignedWhenFilteringDog && w.dogIDs.isEmpty)
+            }()
+            let dateOK = (cutoff == nil || w.startDate >= cutoff!) && w.startDate < endOfToday
             return dogOK && dateOK
         }
 
         let filteredEvents = events.filter { e in
-            let dogOK = dogID == nil || e.dogID == dogID || e.dogID == nil
-            let dateOK = cutoff == nil || e.timestamp >= cutoff!
+            let dogOK: Bool = {
+                guard let dogID else { return true }
+                return e.dogID == dogID || (includeUnassignedWhenFilteringDog && e.dogID == nil)
+            }()
+            let dateOK = (cutoff == nil || e.timestamp >= cutoff!) && e.timestamp < endOfToday
             return dogOK && dateOK
         }
 
@@ -296,45 +376,65 @@ public enum AutoEndDetectionReason: Equatable, Sendable {
 }
 
 public enum AutoEndDetector {
-    /// 纯函数判定，方便单元测试。
+    /// 纯函数判定：统一使用与 `RoutePoint.timestampOffsetSeconds` 同基准的 `wallClockElapsedSeconds`（挂钟偏移，含暂停），
+    /// 并以 `activeElapsedSeconds` 校验最短散步时长，避免暂停后时间基错位与室内小幅漂移重置静止计时。
     public static func evaluate(
         points: [RoutePoint],
-        currentElapsedSeconds: Int,
+        wallClockElapsedSeconds: Double,
+        activeElapsedSeconds: Int? = nil,
         homeCenter: GeoCoordinate?,
         homeRadiusMeters: Double = 120,
         minWalkSecondsBeforeCheck: Int = 300,
         homeStayThresholdSeconds: Double = 480,
-        stationaryThresholdSeconds: Double = 600
+        stationaryThresholdSeconds: Double = 600,
+        stationaryMaxDriftMeters: Double = 25
     ) -> AutoEndDetectionReason? {
-        guard currentElapsedSeconds >= minWalkSecondsBeforeCheck, let last = points.last else {
+        let effectiveActive = activeElapsedSeconds ?? Int(wallClockElapsedSeconds)
+        guard effectiveActive >= minWalkSecondsBeforeCheck, let last = points.last else {
             return nil
         }
 
-        // 1. 先检查是否曾经走出家门外，现在又回到家附近停留超过阈值
-        if let homeCenter {
+        // 1. 检查是否曾走出家门外，现在已重返家附近并持续停留满阈值
+        if let homeCenter, homeCenter.isValid {
             let lastCoord = GeoCoordinate(latitude: last.latitude, longitude: last.longitude)
             let isCurrentlyHome = GeoMath.distanceMeters(from: homeCenter, to: lastCoord) <= homeRadiusMeters
             let everLeftHome = points.contains { pt in
                 GeoMath.distanceMeters(from: homeCenter, to: GeoCoordinate(latitude: pt.latitude, longitude: pt.longitude)) > max(homeRadiusMeters * 1.5, 180)
             }
             if isCurrentlyHome && everLeftHome {
-                // 往前找最后一次在家外的时间点
-                if let lastOutside = points.last(where: { pt in
+                // 找到最后一次位于家半径之外的索引，从其后的第一个“回到家半径内”的点开始计算实际到家停留时长
+                if let lastOutsideIdx = points.lastIndex(where: { pt in
                     GeoMath.distanceMeters(from: homeCenter, to: GeoCoordinate(latitude: pt.latitude, longitude: pt.longitude)) > homeRadiusMeters
                 }) {
-                    let stayed = Double(currentElapsedSeconds) - lastOutside.timestampOffsetSeconds
+                    let returnedHomeIdx = min(points.count - 1, lastOutsideIdx + 1)
+                    let arrivedHomeAt = points[returnedHomeIdx].timestampOffsetSeconds
+                    let stayed = wallClockElapsedSeconds - arrivedHomeAt
                     if stayed >= homeStayThresholdSeconds {
-                        return .returnedHome(stayedMinutes: max(1, Int(stayed / 60)))
+                        return .returnedHome(stayedMinutes: max(1, Int((stayed / 60).rounded())))
                     }
                 }
             }
         }
 
-        // 2. 长时间未产生新位移点（静止超过 10 分钟）
-        let idleSeconds = Double(currentElapsedSeconds) - last.timestampOffsetSeconds
-        if idleSeconds >= stationaryThresholdSeconds {
-            return .stationaryTooLong(minutes: max(1, Int(idleSeconds / 60)))
+        // 2. 长时间未产生实质位移：
+        //    (a) 距最后一个点超过阈值；或 (b) 最近 stationaryThresholdSeconds 窗口内的全部点最大跨度 <= stationaryMaxDriftMeters（抵抗室内 GPS 漂移）
+        let idleSinceLastPoint = wallClockElapsedSeconds - last.timestampOffsetSeconds
+        if idleSinceLastPoint >= stationaryThresholdSeconds {
+            return .stationaryTooLong(minutes: max(1, Int((idleSinceLastPoint / 60).rounded())))
         }
+
+        let windowStart = wallClockElapsedSeconds - stationaryThresholdSeconds
+        if windowStart >= 0, let firstPoint = points.first, firstPoint.timestampOffsetSeconds <= windowStart {
+            let lastCoord = GeoCoordinate(latitude: last.latitude, longitude: last.longitude)
+            let windowPoints = points.filter { $0.timestampOffsetSeconds >= windowStart }
+            let maxDrift = windowPoints.map {
+                GeoMath.distanceMeters(from: lastCoord, to: GeoCoordinate(latitude: $0.latitude, longitude: $0.longitude))
+            }.max() ?? 0
+            if maxDrift <= stationaryMaxDriftMeters {
+                return .stationaryTooLong(minutes: max(1, Int((stationaryThresholdSeconds / 60).rounded())))
+            }
+        }
+
         return nil
     }
 }

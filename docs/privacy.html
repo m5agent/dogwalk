@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>隐私政策 — 带狗去（DogWalk）</title>
+  <meta name="description" content="带狗去（DogWalk）iOS 与 watchOS 应用隐私政策与数据边界说明。">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="index.html">
+      <span class="brand-mark" aria-hidden="true">🐾</span>
+      <span>带狗去 DogWalk</span>
+    </a>
+    <nav class="site-nav" aria-label="主导航">
+      <a href="index.html">产品概览</a>
+      <a href="privacy.html" aria-current="page">隐私政策</a>
+      <a href="support.html">技术支持</a>
+    </nav>
+  </header>
+
+  <main class="article">
+    <p class="eyebrow">PRIVACY POLICY</p>
+    <h1>带狗去（DogWalk）隐私政策</h1>
+    <div class="meta-box">
+      <strong>更新与生效日期：</strong>2026-12-14<br>
+      <strong>开发者：</strong>带狗去（DogWalk）个人开发者（中国大陆，与 App Store 供应商信息一致）<br>
+      <strong>隐私与支持邮箱：</strong><a href="mailto:martinyun@gmail.com">martinyun@gmail.com</a>
+    </div>
+
+    <p>
+      「带狗去」是一款面向 iPhone 与 Apple Watch 的本机优先遛狗记录、足迹地图、幼犬社会化与宠物旅行日记应用。应用仅用于日常遛狗记录与个人生活参考，不提供兽医诊断或医疗建议，不替代专业宠物医疗机构。
+    </p>
+
+    <h2>1. 无自建服务器、免注册账号与 iCloud 私有同步</h2>
+    <p>
+      使用「带狗去」的全部功能无需注册开发者账号，也不存在由开发者运营的业务服务器。应用不含任何第三方广告、统计、埋点、画像或跨 App 追踪 SDK，不会自动向开发者发送你的遛狗轨迹、宠物档案、使用行为或错误日志。
+    </p>
+    <p>
+      为方便跨设备备份与换机恢复，应用默认使用你设备当前登录的 Apple 账号，通过 Apple <strong>iCloud（CloudKit 私有数据库）</strong>自动同步你的狗狗档案、遛狗记录、排泄与社会化打点、体重曲线、旅行日记与压缩照片。这些数据存储在你自己的 iCloud 私有空间中，受 Apple 传输与静态加密保护，开发者无法读取、修改或删除你的私有云数据。
+    </p>
+    <p>
+      你可以随时在应用内「设置 → iCloud 云同步、备份与遛狗人」关闭 iCloud 自动同步，切换为纯本机存储（下次重启应用生效）。
+    </p>
+
+    <h2>2. 定位数据与地图服务</h2>
+    <ul>
+      <li><strong>遛狗轨迹与打点：</strong>仅在你主动开始记录遛狗或手动选定常住地时访问位置信息，用于在设备本地绘制 GPS 轨迹、计算里程与速度、辅助判断「到家防忘关」，以及通过系统 Apple MapKit 反查公园或城市地名。</li>
+      <li><strong>坐标存储与展示：</strong>应用底层统一以国际标准 WGS-84 坐标保存，导出 GPX 或写入 Apple 健康时保持标准精度；在中国大陆使用 Apple 地图展示时，仅在渲染层进行本机坐标系适配以贴合底图道路，不向任何第三方地图服务端上传你的轨迹。</li>
+      <li><strong>常住地：</strong>你可手动在地图上选点或读取当前定位作为常住地，用于出门天气提示、到家提醒与 Agent 导出隐私区；你可随时在设置中清除常住地。</li>
+    </ul>
+
+    <h2>3. 出门天气提示（Apple WeatherKit，可选）</h2>
+    <p>
+      在「设置 → 常住地、天气与提醒」开启「出门天气与防烫爪提示」后，应用会将你的常住地或当前位置<strong>粗化至约 1.1 公里精度（经纬度仅保留小数点后 2 位）</strong>，直接向 Apple 官方 <strong>WeatherKit</strong> 请求实时气温、湿度、紫外线与天气状况，用于生成地面防烫爪或雨雪提示。请求直接发往 Apple WeatherKit，不经过开发者或任何第三方广告服务器。关闭天气提示开关后，应用不再发起任何天气网络请求。
+    </p>
+
+    <h2>4. Apple 健康（HealthKit，可选）</h2>
+    <p>「带狗去」仅在你主动开启并授予对应系统权限后访问 Apple 健康（HealthKit）：</p>
+    <ul>
+      <li><strong>读取的数据：</strong>户外步行与其他户外体能训练记录、GPS 路线、步行距离及遛狗者本人心率，用于手动补录历史遛狗记录或展示人端运动参考（人端心率不代表狗狗的生理数据）。</li>
+      <li><strong>写入的数据：</strong>按你在「设置 → Apple 健康」中的选择，将遛狗记录写入为「其他体能训练」（默认，可保护你的 Apple 有氧适能 VO2 Max 不受狗狗嗅闻停顿影响）或「户外步行」；你也可选择「仅本机保存」，完全不向 Apple 健康写入。</li>
+      <li><strong>严格隔离承诺：</strong>从 Apple 健康读取的所有数据仅保存在你自己的设备本地，绝不上传至开发者服务器，绝不用于广告、营销、数据经纪或第三方共享。</li>
+    </ul>
+
+    <h2>5. Apple Watch 协同与独立记录</h2>
+    <p>
+      在配对 Apple Watch 后，狗狗档案摘要、外观布局与进行中的遛狗状态仅通过 Apple WatchConnectivity 在你的 iPhone 与 Apple Watch 之间点对点同步。Apple Watch 支持不带手机独立记录遛狗，回到连接范围后自动回传至 iPhone 并入库。
+    </p>
+
+    <h2>6. 照片与相册访问</h2>
+    <p>
+      仅当你主动为狗狗设置头像、为遛狗记录或旅行日记添加沿途照片时，应用通过系统照片选择器读取你明确选中的单张或多张图片，并在本机降采样压缩后保存于应用库中。应用不申请扫描你的整个照片图库，也不会删除或修改相册原图。
+    </p>
+
+    <h2>7. AI 界面定制与 Agent 开放同步目录（可选）</h2>
+    <ul>
+      <li><strong>复制提示词 / 粘贴 JSON 界面定制：</strong>应用内置纯本机的声明式 JSON 解析器。应用<strong>不会直连任何第三方大模型服务器</strong>，也不会主动发送你的任何宠物、位置或健康数据。当你手动复制提示词发送给任意外部 AI 工具，或把外部 AI 生成的纯 JSON 配置粘贴回应用时，你发送给第三方 AI 的内容受该服务商隐私政策约束；应用端仅解析纯文本视觉与布局配置，绝不下载或执行任何外部代码。</li>
+      <li><strong>Agent 同步目录（进阶可选）：</strong>若你主动在「设置 → Agent 同步目录与 MCP」中授权某个文件夹（例如 iCloud Drive 或局域网文件夹），应用仅向你指定的目录写出开放格式 JSON / GPX 文件。强烈建议开启「家附近隐私区脱敏」并设置常住地（未设常住地时系统自动降级为不导出精确坐标与小区名）。</li>
+    </ul>
+
+    <h2>8. 费用与未来内购说明</h2>
+    <p>
+      「带狗去」当前版本免费下载且全部核心功能免费开放，不含任何应用内购买、订阅或付费墙。如未来版本新增可选增值功能，计划通过 Apple <strong>StoreKit 2</strong> 一次性非消耗型内购提供，交易与权益恢复由 Apple 直接绑定你的 Apple 账号处理，并在上线前更新本隐私政策。
+    </p>
+
+    <h2>9. 数据导出、保留与删除权</h2>
+    <ul>
+      <li><strong>随时无损导出：</strong>可在「设置 → iCloud 云同步、备份与遛狗人」导出完整 <code>.dogwalk</code> 开放格式备份包（无需密码、未加密，包含档案、轨迹、事件与压缩照片，请妥善保管）或单次标准 GPX 轨迹。</li>
+      <li><strong>随时删除：</strong>可在应用内随时删除任意遛狗记录、事件、照片、狗狗档案或旅行日记；若开启了 iCloud 同步，删除操作会自动同步至你的 iCloud 私有空间。你也可以在 iOS 系统「设置 → Apple 账号 → iCloud」中彻底管理或删除本应用的 iCloud 数据，或卸载应用清除本机副本。</li>
+    </ul>
+
+    <h2>10. 本网站托管与联系我们</h2>
+    <p>
+      本网站（<code>https://yuyun2000.github.io/dogwalk/</code>）是纯静态产品、隐私与支持页面，不包含账号登录、在线表单、Cookie、JavaScript 统计脚本或第三方追踪资源。网站托管于 GitHub Pages（GitHub 基础设施可能位于境外），托管服务商可能为安全与运行目的记录访客 IP 地址、浏览器信息与访问时间。
+    </p>
+    <p>
+      如果你通过电子邮件（<a href="mailto:martinyun@gmail.com">martinyun@gmail.com</a>）联系开发者咨询隐私、数据删除或技术支持问题，开发者仅使用你的来信地址与内容来处理该次请求，处理完毕后删除不再需要的支持邮件与附件，不会将其用于营销或向第三方披露。
+    </p>
+  </main>
+
+  <footer class="site-footer">
+    <p>
+      <a href="index.html">产品概览</a>
+      <a href="privacy.html">隐私政策</a>
+      <a href="support.html">技术支持</a>
+      <a href="mailto:martinyun@gmail.com">martinyun@gmail.com</a>
+    </p>
+    <p>© 2026 带狗去（DogWalk）个人开发者 · 更新日期：2026-12-14</p>
+  </footer>
+</body>
+</html>

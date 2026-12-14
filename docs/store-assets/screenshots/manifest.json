@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-14T09:12:13.162Z",
+  "count": 15,
+  "artwork": [
+    {
+      "device": "iphone-69",
+      "slide": "home",
+      "output": "docs/store-assets/screenshots/iphone-69/01_今日遛狗总览.png",
+      "pixels": [
+        1320,
+        2868
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "7fd78b7cf5804532a8025b2172629e79cf6e69e9ff01afa7b60e18b842aeef07"
+    },
+    {
+      "device": "iphone-69",
+      "slide": "active-walk",
+      "output": "docs/store-assets/screenshots/iphone-69/02_实况轨迹与打点.png",
+      "pixels": [
+        1320,
+        2868
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "a7b5221128619ca805c4f5de19c68858a53a60c96baa4d5a8ff0535ce74f6a08"
+    },
+    {
+      "device": "iphone-69",
+      "slide": "footprints",
+      "output": "docs/store-assets/screenshots/iphone-69/03_城市足迹与旅行.png",
+      "pixels": [
+        1320,
+        2868
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "9a36736ceeb062ab8c605e8cfccbc6158cb5328247f700686fc72dd49bc729c2"
+    },
+    {
+      "device": "iphone-69",
+      "slide": "stats",
+      "output": "docs/store-assets/screenshots/iphone-69/04_运动与排泄统计.png",
+      "pixels": [
+        1320,
+        2868
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "19bfab6688f33e97abe6b550b3e4be13d5a235dbe986c01294137c86b9322d92"
+    },
+    {
+      "device": "iphone-69",
+      "slide": "dogs",
+      "output": "docs/store-assets/screenshots/iphone-69/05_幼犬成长与社会化.png",
+      "pixels": [
+        1320,
+        2868
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "821958a129826211d11d3a12aa66dedafa1bef864bd95b7765874b9ae43cf7b3"
+    },
+    {
+      "device": "iphone-69",
+      "slide": "ai-theme",
+      "output": "docs/store-assets/screenshots/iphone-69/06_AI界面自由定制.png",
+      "pixels": [
+        1320,
+        2868
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "9c8e216bee1ad266ba60a5fa82987d134928de3e11b4f9c83565af7649d645f4"
+    },
+    {
+      "device": "iphone-63",
+      "slide": "home",
+      "output": "docs/store-assets/screenshots/iphone-63/01_今日遛狗总览.png",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "16506b4568a0d2cef0452aea107ccc5172889adea416d8ee8f66597657f38bd7"
+    },
+    {
+      "device": "iphone-63",
+      "slide": "active-walk",
+      "output": "docs/store-assets/screenshots/iphone-63/02_实况轨迹与打点.png",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "8df00a385314cff65ae1528c19558f8f7ac48e09c326c1b9a4832504696643bd"
+    },
+    {
+      "device": "iphone-63",
+      "slide": "footprints",
+      "output": "docs/store-assets/screenshots/iphone-63/03_城市足迹与旅行.png",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "de18efeade752faf2308c8a058d261d5481be9efee7b1959f37af251b00807e8"
+    },
+    {
+      "device": "iphone-63",
+      "slide": "stats",
+      "output": "docs/store-assets/screenshots/iphone-63/04_运动与排泄统计.png",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "3376f2fbdfc87fbc1b2c93a646b7079ccda97edabd97a0d0016f8929cfb5be5a"
+    },
+    {
+      "device": "iphone-63",
+      "slide": "dogs",
+      "output": "docs/store-assets/screenshots/iphone-63/05_幼犬成长与社会化.png",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "ffb2dfb300c23420b616f070e41d2f666ce9a9c21d0299595e50443d7e874ae5"
+    },
+    {
+      "device": "iphone-63",
+      "slide": "ai-theme",
+      "output": "docs/store-assets/screenshots/iphone-63/06_AI界面自由定制.png",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "f6c5ed46719300c9923b6771cf5d725547f319aa5c7b9b1eaa922f001855a2bb"
+    },
+    {
+      "device": "apple-watch",
+      "slide": "01_手表实况打点.png",
+      "output": "docs/store-assets/screenshots/apple-watch/01_手表实况打点.png",
+      "pixels": [
+        422,
+        514
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "262d6a50f81d882c1f32841f44abb5a31d728183eeb3d96ad8753ba848e301b0"
+    },
+    {
+      "device": "apple-watch",
+      "slide": "02_手表抬腕开遛.png",
+      "output": "docs/store-assets/screenshots/apple-watch/02_手表抬腕开遛.png",
+      "pixels": [
+        422,
+        514
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "5731bcf59faf0028c4073f9d79b4fb422c08b90ab5ce956004500fbdc070045f"
+    },
+    {
+      "device": "apple-watch",
+      "slide": "03_手表数据与心率.png",
+      "output": "docs/store-assets/screenshots/apple-watch/03_手表数据与心率.png",
+      "pixels": [
+        422,
+        514
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "076e50403f4e343c8c48b5c944fd30b2e0e2d8f118a865682099d12c3ce5ba04"
+    }
+  ]
+}

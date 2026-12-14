@@ -3,6 +3,48 @@ import MapKit
 import PhotosUI
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - 惰性导出 Transferable（仅用户点击分享时才写磁盘，body 零 I/O）
+
+private struct WalkPackageTransferFile: Transferable, Sendable {
+    let walkID: UUID
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: UTType(exportedAs: "com.yunxuanwu.dogwalk.package")) { item in
+            let url = try await MainActor.run { () throws -> URL in
+                let context = DogWalkModelContainer.shared.mainContext
+                let walks = try context.fetch(FetchDescriptor<WalkEntity>())
+                guard let walk = walks.first(where: { $0.id == item.walkID }) else {
+                    throw NSError(domain: "DogWalkExport", code: 404, userInfo: [NSLocalizedDescriptionKey: "未找到该次遛狗记录"])
+                }
+                let events = try context.fetch(FetchDescriptor<WalkEventEntity>()).filter { $0.walkID == walk.id }
+                let dogs = try context.fetch(FetchDescriptor<DogEntity>()).filter { walk.dogIDs.contains($0.id) }.map { $0.toDTO() }
+                return try TransferImportExportService.exportSingleWalkPackage(walk, events: events, dogDTOs: dogs)
+            }
+            return SentTransferredFile(url)
+        }
+    }
+}
+
+private struct WalkGPXTransferFile: Transferable, Sendable {
+    let walkID: UUID
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: UTType(importedAs: "com.topografix.gpx")) { item in
+            let url = try await MainActor.run { () throws -> URL in
+                let context = DogWalkModelContainer.shared.mainContext
+                let walks = try context.fetch(FetchDescriptor<WalkEntity>())
+                guard let walk = walks.first(where: { $0.id == item.walkID }) else {
+                    throw NSError(domain: "DogWalkExport", code: 404, userInfo: [NSLocalizedDescriptionKey: "未找到该次遛狗记录"])
+                }
+                let events = try context.fetch(FetchDescriptor<WalkEventEntity>()).filter { $0.walkID == walk.id }
+                return try TransferImportExportService.exportSingleWalkGPX(walk, events: events)
+            }
+            return SentTransferredFile(url)
+        }
+    }
+}
 
 struct WalkDetailView: View {
     @Bindable var walk: WalkEntity
@@ -19,11 +61,15 @@ struct WalkDetailView: View {
     @Query(sort: \TripEntity.startDate, order: .reverse) private var trips: [TripEntity]
 
     @State private var camera: MapCameraPosition = .automatic
+    @State private var cachedRouteCoords: [CLLocationCoordinate2D] = []
     @State private var showEditSheet = false
     @State private var showAddPoopSheet = false
     @State private var showDeleteConfirm = false
     @State private var showShareCardSheet = false
     @State private var pickedWalkPhotos: [PhotosPickerItem] = []
+    @State private var isLoadingPhotos = false
+    @State private var photoIndexToDelete: Int?
+    @State private var eventToDelete: WalkEventEntity?
 
     private var palette: DogWalkThemePalette {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
@@ -31,10 +77,6 @@ struct WalkDetailView: View {
 
     private var walkEvents: [WalkEventEntity] {
         allEvents.filter { $0.walkID == walk.id }
-    }
-
-    private var routeCoords: [CLLocationCoordinate2D] {
-        walk.routePoints.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
     }
 
     var body: some View {
@@ -59,7 +101,15 @@ struct WalkDetailView: View {
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
+                .accessibilityLabel("生成散步分享卡片")
                 Button("编辑") { showEditSheet = true }
+            }
+        }
+        .task(id: walk.updatedAt) {
+            let coords = walk.routePoints.map(\.mapDisplayCoordinate)
+            cachedRouteCoords = coords
+            if coords.count > 1 {
+                camera = .region(regionFor(coords: coords))
             }
         }
         .sheet(isPresented: $showShareCardSheet) {
@@ -67,26 +117,29 @@ struct WalkDetailView: View {
         }
         .onChange(of: pickedWalkPhotos) { _, items in
             guard !items.isEmpty else { return }
+            isLoadingPhotos = true
             Task {
+                defer {
+                    pickedWalkPhotos = []
+                    isLoadingPhotos = false
+                }
+                var added = false
                 for item in items {
-                    if let id = item.itemIdentifier, !walk.photoAssetIDs.contains(id) {
-                        walk.photoAssetIDs.append(id)
-                    }
-                    if let raw = try? await item.loadTransferable(type: Data.self),
-                       let img = UIImage(data: raw),
-                       let jpeg = img.jpegData(compressionQuality: 0.72) {
-                        walk.inlinePhotoDatas.append(jpeg)
+                    if let raw = try? await item.loadTransferable(type: Data.self) {
+                        let jpeg = await Task.detached(priority: .userInitiated) {
+                            ImageDownsampler.downsampleJPEG(data: raw, maxPixelSize: 1600, quality: 0.78)
+                        }.value
+                        if let jpeg {
+                            walk.appendInlinePhoto(jpeg, assetID: item.itemIdentifier)
+                            added = true
+                        }
                     }
                 }
-                pickedWalkPhotos = []
-                walk.updatedAt = .now
-                try? context.save()
-                session.afterDataChanged(context: context)
-            }
-        }
-        .onAppear {
-            if routeCoords.count > 1 {
-                camera = .region(regionFor(coords: routeCoords))
+                if added {
+                    walk.updatedAt = .now
+                    _ = PersistenceHelper.save(context)
+                    session.afterDataChanged(context: context)
+                }
             }
         }
         .sheet(isPresented: $showEditSheet) {
@@ -94,7 +147,7 @@ struct WalkDetailView: View {
         }
         .sheet(isPresented: $showAddPoopSheet) {
             QuickPoopSheet { score, note in
-                let center = routeCoords.first
+                let center = walk.geoBounds?.center
                 context.insert(WalkEventEntity(
                     walkID: walk.id,
                     type: .poop,
@@ -106,51 +159,115 @@ struct WalkDetailView: View {
                     note: note
                 ))
                 walk.updatedAt = .now
-                try? context.save()
+                _ = PersistenceHelper.save(context)
                 session.afterDataChanged(context: context)
             }
         }
         .confirmationDialog("删除这次遛狗记录？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
-                for ev in walkEvents { context.delete(ev) }
-                context.delete(walk)
-                try? context.save()
-                session.afterDataChanged(context: context)
-                dismiss()
+                deleteWalkAndRelations()
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("仅删除本 App 内的记录；若此前同步过 Apple 健康，健康 App 里的副本不会被删除。")
+            Text("仅删除本 App 内的记录、关联事件与社会化打卡；若此前同步过 Apple 健康，健康 App 里的副本不会被删除。")
         }
+        .confirmationDialog(
+            "移除这张沿途照片？",
+            isPresented: Binding(
+                get: { photoIndexToDelete != nil },
+                set: { if !$0 { photoIndexToDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("移除照片", role: .destructive) {
+                if let idx = photoIndexToDelete {
+                    walk.removeInlinePhoto(at: idx)
+                    walk.updatedAt = .now
+                    _ = PersistenceHelper.save(context)
+                    session.afterDataChanged(context: context)
+                    photoIndexToDelete = nil
+                }
+            }
+            Button("取消", role: .cancel) { photoIndexToDelete = nil }
+        }
+        .confirmationDialog(
+            "删除这条沿途事件？",
+            isPresented: Binding(
+                get: { eventToDelete != nil },
+                set: { if !$0 { eventToDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除事件", role: .destructive) {
+                if let ev = eventToDelete {
+                    deleteEventAndMatchingExposure(ev)
+                    eventToDelete = nil
+                }
+            }
+            Button("取消", role: .cancel) { eventToDelete = nil }
+        }
+    }
+
+    private func deleteWalkAndRelations() {
+        for trip in trips where trip.walkIDs.contains(walk.id) {
+            trip.walkIDs.removeAll { $0 == walk.id }
+            trip.updatedAt = .now
+        }
+        if let exposures = try? context.fetch(FetchDescriptor<SocialExposureEntity>()) {
+            for exp in exposures where exp.walkID == walk.id {
+                context.delete(exp)
+            }
+        }
+        for ev in walkEvents {
+            context.delete(ev)
+        }
+        context.delete(walk)
+        _ = PersistenceHelper.save(context)
+        session.afterDataChanged(context: context)
+        dismiss()
+    }
+
+    private func deleteEventAndMatchingExposure(_ ev: WalkEventEntity) {
+        if ev.type == .social, let itemID = ev.socialItemID,
+           let exposures = try? context.fetch(FetchDescriptor<SocialExposureEntity>()) {
+            let candidates = exposures.filter { $0.walkID == walk.id && $0.itemID == itemID }
+            if let closest = candidates.min(by: { abs($0.date.timeIntervalSince(ev.timestamp)) < abs($1.date.timeIntervalSince(ev.timestamp)) }) {
+                context.delete(closest)
+            }
+        }
+        context.delete(ev)
+        walk.updatedAt = .now
+        _ = PersistenceHelper.save(context)
+        session.afterDataChanged(context: context)
     }
 
     private var mapCard: some View {
         ZStack {
             Map(position: $camera) {
-                if routeCoords.count > 1 {
-                    MapPolyline(coordinates: routeCoords)
-                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                    if let first = routeCoords.first {
+                if cachedRouteCoords.count > 1 {
+                    MapPolyline(coordinates: cachedRouteCoords)
+                        .stroke(palette.accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                    if let first = cachedRouteCoords.first {
                         Annotation("起点", coordinate: first) {
                             Circle()
                                 .fill(.white)
                                 .frame(width: 14, height: 14)
-                                .overlay(Circle().fill(Color.accentColor).frame(width: 8, height: 8))
+                                .overlay(Circle().fill(palette.accent).frame(width: 8, height: 8))
                         }
                     }
-                    if let last = routeCoords.last {
+                    if let last = cachedRouteCoords.last {
                         Annotation("终点", coordinate: last) {
                             Image(systemName: "pawprint.fill")
                                 .font(.caption2)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(palette.onAccent)
                                 .padding(5)
-                                .background(Color.accentColor, in: Circle())
+                                .background(palette.accent, in: Circle())
                         }
                     }
                 }
                 ForEach(walkEvents) { ev in
                     if let lat = ev.latitude, let lon = ev.longitude {
-                        Annotation(ev.type.displayName, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
+                        Annotation(ev.type.displayName, coordinate: GeoCoordinate(latitude: lat, longitude: lon).mapDisplayCoordinate) {
                             Image(systemName: ev.type.systemImage)
                                 .font(.caption2.bold())
                                 .foregroundStyle(.white)
@@ -162,7 +279,7 @@ struct WalkDetailView: View {
             }
             .mapStyle(.standard(elevation: .realistic))
 
-            if routeCoords.isEmpty {
+            if cachedRouteCoords.isEmpty {
                 Text("本次记录未包含 GPS 轨迹")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -172,7 +289,7 @@ struct WalkDetailView: View {
             }
         }
         .frame(height: 270)
-        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
     }
 
     private var metricsGrid: some View {
@@ -188,14 +305,14 @@ struct WalkDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: icon)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
             Text(value)
                 .font(.headline.monospacedDigit())
+                .foregroundStyle(palette.primaryText)
                 .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .warmCard(palette, padding: 12)
     }
 
     private var eventsCard: some View {
@@ -203,9 +320,10 @@ struct WalkDetailView: View {
             HStack {
                 Text("沿途事件（\(walkEvents.count)）")
                     .font(.headline)
+                    .foregroundStyle(palette.primaryText)
                 Spacer()
                 Button {
-                    let center = routeCoords.first
+                    let center = walk.geoBounds?.center
                     context.insert(WalkEventEntity(
                         walkID: walk.id,
                         type: .pee,
@@ -215,7 +333,7 @@ struct WalkDetailView: View {
                         dogID: walk.dogIDs.first
                     ))
                     walk.updatedAt = .now
-                    try? context.save()
+                    _ = PersistenceHelper.save(context)
                     session.afterDataChanged(context: context)
                 } label: {
                     Label("补尿", systemImage: "drop.fill")
@@ -232,7 +350,7 @@ struct WalkDetailView: View {
             if walkEvents.isEmpty {
                 Text("未记录排泄或社会化打点，可点右上角事后补记。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             } else {
                 ForEach(walkEvents) { ev in
                     HStack(spacing: 10) {
@@ -241,37 +359,37 @@ struct WalkDetailView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(ev.type.displayName)
                                 .font(.subheadline.weight(.medium))
+                                .foregroundStyle(palette.primaryText)
                             if let score = ev.stoolScore, let info = StoolScoreInfo.info(for: score) {
                                 Text(info.label)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.secondaryText)
                             }
                             if let note = ev.note, !note.isEmpty {
                                 Text(note)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.secondaryText)
                             }
                         }
                         Spacer()
                         Text(ChineseFormat.timeOnly(ev.timestamp))
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondaryText)
                         Button(role: .destructive) {
-                            context.delete(ev)
-                            walk.updatedAt = .now
-                            try? context.save()
-                            session.afterDataChanged(context: context)
+                            eventToDelete = ev
                         } label: {
                             Image(systemName: "trash")
                                 .font(.caption)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("删除这条\(ev.type.displayName)事件")
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
                 }
             }
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .warmCard(palette, padding: 14)
     }
 
     private var metadataCard: some View {
@@ -280,6 +398,7 @@ struct WalkDetailView: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text("记录信息")
                 .font(.headline)
+                .foregroundStyle(palette.primaryText)
             LabeledContent("时间", value: ChineseFormat.dateTime(walk.startDate))
             LabeledContent("狗狗", value: dogNames.isEmpty ? "未指定" : dogNames)
             LabeledContent("遛狗人", value: walk.walkerName)
@@ -291,15 +410,14 @@ struct WalkDetailView: View {
                 LabeledContent("所属旅行", value: linkedTrip.title)
             }
             if let note = walk.note, !note.isEmpty {
-                Divider()
+                Divider().overlay(palette.cardBorder)
                 Text(note)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
         }
         .font(.subheadline)
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .warmCard(palette, padding: 14)
     }
 
     private var walkPhotosCard: some View {
@@ -309,9 +427,19 @@ struct WalkDetailView: View {
                     .font(.headline)
                     .foregroundStyle(palette.primaryText)
                 Spacer()
-                PhotosPicker(selection: $pickedWalkPhotos, maxSelectionCount: 6, matching: .images) {
-                    Label("添加照片", systemImage: "plus.circle.fill")
-                        .font(.caption.weight(.semibold))
+                if isLoadingPhotos {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    PhotosPicker(
+                        selection: $pickedWalkPhotos,
+                        maxSelectionCount: 6,
+                        matching: .images,
+                        photoLibrary: .shared()
+                    ) {
+                        Label("添加照片", systemImage: "plus.circle.fill")
+                            .font(.caption.weight(.semibold))
+                    }
                 }
             }
 
@@ -331,14 +459,14 @@ struct WalkDetailView: View {
                                         .frame(width: 120, height: 120)
                                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     Button {
-                                        walk.inlinePhotoDatas.remove(at: idx)
-                                        walk.updatedAt = .now
-                                        try? context.save()
+                                        photoIndexToDelete = idx
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
                                             .foregroundStyle(.white, .black.opacity(0.55))
-                                            .padding(5)
+                                            .frame(width: 32, height: 32)
+                                            .contentShape(Rectangle())
                                     }
+                                    .accessibilityLabel("移除第 \(idx + 1) 张照片")
                                 }
                             }
                         }
@@ -359,34 +487,33 @@ struct WalkDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(palette.onAccent)
             }
             .buttonStyle(.plain)
 
             HStack(spacing: 10) {
-                if let pkgURL = try? TransferImportExportService.exportSingleWalkPackage(
-                    walk,
-                    events: walkEvents,
-                    dogDTOs: dogs.filter { walk.dogIDs.contains($0.id) }.map { $0.toDTO() }
+                ShareLink(
+                    item: WalkPackageTransferFile(walkID: walk.id),
+                    preview: SharePreview("带狗去记录 · \(ChineseFormat.dayKey(walk.startDate)).dogwalk")
                 ) {
-                    ShareLink(item: pkgURL) {
-                        Label("分享 .dogwalk", systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(palette.card, in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.cardBorder, lineWidth: 1))
-                    }
+                    Label("分享 .dogwalk", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
                 }
-                if !walk.routePoints.isEmpty,
-                   let gpxURL = try? TransferImportExportService.exportSingleWalkGPX(walk, events: walkEvents) {
-                    ShareLink(item: gpxURL) {
+                if walk.hasRoute {
+                    ShareLink(
+                        item: WalkGPXTransferFile(walkID: walk.id),
+                        preview: SharePreview("带狗去轨迹 · \(ChineseFormat.dayKey(walk.startDate)).gpx")
+                    ) {
                         Label("导出 GPX", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .background(palette.card, in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.cardBorder, lineWidth: 1))
+                            .background(palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
                     }
                 }
             }
@@ -491,9 +618,12 @@ struct WalkEditSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        walk.placeName = placeName.isEmpty ? nil : placeName
-                        walk.cityName = cityName.isEmpty ? nil : cityName
-                        walk.note = note.isEmpty ? nil : note
+                        let trimmedPlace = placeName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedCity = cityName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                        walk.placeName = trimmedPlace.isEmpty ? nil : trimmedPlace
+                        walk.cityName = trimmedCity.isEmpty ? nil : trimmedCity
+                        walk.note = trimmedNote.isEmpty ? nil : trimmedNote
                         walk.dogIDs = Array(selectedDogIDs)
                         if let w = walkers.first(where: { $0.id == selectedWalkerID }) {
                             walk.walkerID = w.id
@@ -502,14 +632,16 @@ struct WalkEditSheet: View {
                         if walk.tripID != selectedTripID {
                             if let oldID = walk.tripID, let oldTrip = trips.first(where: { $0.id == oldID }) {
                                 oldTrip.walkIDs.removeAll { $0 == walk.id }
+                                oldTrip.updatedAt = .now
                             }
                             if let newID = selectedTripID, let newTrip = trips.first(where: { $0.id == newID }) {
                                 if !newTrip.walkIDs.contains(walk.id) { newTrip.walkIDs.append(walk.id) }
+                                newTrip.updatedAt = .now
                             }
                             walk.tripID = selectedTripID
                         }
                         walk.updatedAt = .now
-                        try? context.save()
+                        _ = PersistenceHelper.save(context)
                         session.afterDataChanged(context: context)
                         dismiss()
                     }

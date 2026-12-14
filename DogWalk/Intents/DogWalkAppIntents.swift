@@ -30,8 +30,7 @@ struct DogAppEntityQuery: EntityQuery {
 
     @MainActor
     func suggestedEntities() async throws -> [DogAppEntity] {
-        let container = DogWalkModelContainer.makeShared()
-        let context = ModelContext(container)
+        let context = DogWalkModelContainer.shared.mainContext
         DogWalkModelContainer.seedInitialDataIfNeeded(context: context)
         let dogs = (try? context.fetch(FetchDescriptor<DogEntity>())) ?? []
         return dogs.map { DogAppEntity(id: $0.id, name: $0.name, breed: $0.breed) }
@@ -55,23 +54,22 @@ struct StartDogWalkIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let container = DogWalkModelContainer.makeShared()
-        let context = ModelContext(container)
+        let context = DogWalkModelContainer.shared.mainContext
         DogWalkModelContainer.seedInitialDataIfNeeded(context: context)
+        WalkSessionManager.shared.attach(modelContext: context)
+
         let dogs = (try? context.fetch(FetchDescriptor<DogEntity>())) ?? []
         let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
 
-        if let target {
-            let guide = ExerciseGoalEngine.guidance(for: target.toDTO())
-            WalkSessionManager.shared.attach(modelContext: context)
-            WalkSessionManager.shared.startPhoneWalk(
-                dogIDs: [target.id],
-                dogName: target.name,
-                puppyCapMinutes: guide.singleWalkCapMinutes
-            )
-            return .result(dialog: "已开始带 \(target.name) 遛狗，正在记录轨迹。")
-        }
-        return .result(dialog: "已打开带狗去，准备开始遛狗。")
+        let guide = target.map { ExerciseGoalEngine.guidance(for: $0.toDTO()) }
+        WalkSessionManager.shared.startPhoneWalk(
+            dogIDs: target.map { [$0.id] } ?? [],
+            dogName: target?.name ?? "狗狗",
+            puppyCapMinutes: guide?.singleWalkCapMinutes,
+            presentSheet: true
+        )
+        let label = target?.name ?? "狗狗"
+        return .result(dialog: "已开始带 \(label) 遛狗，正在记录轨迹。")
     }
 }
 
@@ -86,10 +84,13 @@ struct EndDogWalkIntent: AppIntent {
         guard WalkSessionManager.shared.isRecording else {
             return .result(value: "当前没有进行中的遛狗。", dialog: "当前没有进行中的遛狗。")
         }
+        let wasWatch = WalkSessionManager.shared.activeSource == .watch
         let saved = await WalkSessionManager.shared.finishWalk()
         let summary: String
         if let saved {
             summary = "已结束遛狗：时长 \(ChineseFormat.duration(TimeInterval(saved.activeSeconds)))，距离 \(ChineseFormat.distance(saved.distanceMeters))。"
+        } else if wasWatch {
+            summary = "已通知 Apple Watch 结束遛狗，完整轨迹将自动同步至 iPhone。"
         } else {
             summary = "已结束本次遛狗。"
         }
@@ -111,8 +112,7 @@ struct LogPeeIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let container = DogWalkModelContainer.makeShared()
-        let context = ModelContext(container)
+        let context = DogWalkModelContainer.shared.mainContext
         DogWalkModelContainer.seedInitialDataIfNeeded(context: context)
         let dogs = (try? context.fetch(FetchDescriptor<DogEntity>())) ?? []
         let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
@@ -121,7 +121,7 @@ struct LogPeeIntent: AppIntent {
             WalkSessionManager.shared.logQuickEvent(type: .pee, dogID: target?.id, note: note)
         } else {
             context.insert(WalkEventEntity(walkID: nil, type: .pee, timestamp: .now, dogID: target?.id, note: note))
-            try? context.save()
+            PersistenceHelper.save(context)
             WalkSessionManager.shared.afterDataChanged(context: context)
         }
         let name = target?.name ?? "狗狗"
@@ -146,21 +146,21 @@ struct LogPoopIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let container = DogWalkModelContainer.makeShared()
-        let context = ModelContext(container)
+        let context = DogWalkModelContainer.shared.mainContext
         DogWalkModelContainer.seedInitialDataIfNeeded(context: context)
         let dogs = (try? context.fetch(FetchDescriptor<DogEntity>())) ?? []
         let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
 
+        let safeScore = stoolScore.flatMap { (1...7).contains($0) ? $0 : nil }
         if WalkSessionManager.shared.isRecording {
-            WalkSessionManager.shared.logQuickEvent(type: .poop, stoolScore: stoolScore, dogID: target?.id, note: note)
+            WalkSessionManager.shared.logQuickEvent(type: .poop, stoolScore: safeScore, dogID: target?.id, note: note)
         } else {
-            context.insert(WalkEventEntity(walkID: nil, type: .poop, timestamp: .now, stoolScore: stoolScore, dogID: target?.id, note: note))
-            try? context.save()
+            context.insert(WalkEventEntity(walkID: nil, type: .poop, timestamp: .now, stoolScore: safeScore, dogID: target?.id, note: note))
+            PersistenceHelper.save(context)
             WalkSessionManager.shared.afterDataChanged(context: context)
         }
         let name = target?.name ?? "狗狗"
-        let scoreDesc = stoolScore.map { "（性状 \($0) 分）" } ?? ""
+        let scoreDesc = safeScore.map { "（性状 \($0) 分）" } ?? ""
         return .result(dialog: "已为 \(name) 记录一次便便\(scoreDesc)。")
     }
 }
@@ -174,21 +174,23 @@ struct LogWeightIntent: AppIntent {
     @Parameter(title: "狗狗")
     var dog: DogAppEntity?
 
-    @Parameter(title: "体重（公斤）")
+    @Parameter(title: "体重（公斤）", inclusiveRange: (0.1, 150.0))
     var kg: Double
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let container = DogWalkModelContainer.makeShared()
-        let context = ModelContext(container)
+        guard kg.isFinite, kg > 0, kg <= 150 else {
+            return .result(dialog: "体重数值需在 0.1 至 150 公斤之间。")
+        }
+        let context = DogWalkModelContainer.shared.mainContext
         DogWalkModelContainer.seedInitialDataIfNeeded(context: context)
         let dogs = (try? context.fetch(FetchDescriptor<DogEntity>())) ?? []
-        let target = dogs.first { $0.id == dog?.id } ?? dogs.first
+        let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
         guard let target else {
             return .result(dialog: "请先在带狗去里添加一只狗狗。")
         }
         context.insert(WeightEntryEntity(dogID: target.id, date: .now, kg: kg))
-        try? context.save()
+        PersistenceHelper.save(context)
         WalkSessionManager.shared.afterDataChanged(context: context)
         return .result(dialog: "已记录 \(target.name) 体重 \(ChineseFormat.weight(kg))。")
     }
@@ -200,24 +202,32 @@ struct GetTodayWalkSummaryIntent: AppIntent {
     static let title: LocalizedStringResource = "查看今日遛狗摘要"
     static let description = IntentDescription("返回今天的遛狗次数、累计时长、距离与最近便便时间。")
 
+    @Parameter(title: "狗狗")
+    var dog: DogAppEntity?
+
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let container = DogWalkModelContainer.makeShared()
-        let context = ModelContext(container)
+        let context = DogWalkModelContainer.shared.mainContext
         DogWalkModelContainer.seedInitialDataIfNeeded(context: context)
 
         let dogs = (try? context.fetch(FetchDescriptor<DogEntity>())) ?? []
-        let dog = dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
-        let guide = dog.map { ExerciseGoalEngine.guidance(for: $0.toDTO()) }
+        let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
+        let targetID = target?.id
+        let guide = target.map { ExerciseGoalEngine.guidance(for: $0.toDTO()) }
 
         let startOfDay = ChineseFormat.calendar.startOfDay(for: .now)
-        let walks = ((try? context.fetch(FetchDescriptor<WalkEntity>())) ?? []).filter { $0.startDate >= startOfDay }
-        let events = (try? context.fetch(FetchDescriptor<WalkEventEntity>(sortBy: [SortDescriptor(\.timestamp, order: .reverse)]))) ?? []
-        let lastPoop = events.first { $0.type == .poop }?.timestamp
+        let allWalks = (try? context.fetch(FetchDescriptor<WalkEntity>())) ?? []
+        let walks = allWalks.filter { w in
+            w.startDate >= startOfDay && (targetID == nil || w.dogIDs.contains(targetID!) || (dogs.count <= 1 && w.dogIDs.isEmpty))
+        }
+        let events = (try? context.fetch(FetchDescriptor<WalkEventEntity>())) ?? []
+        let lastPoop = events
+            .filter { $0.type == .poop && (targetID == nil || $0.dogID == targetID || (dogs.count <= 1 && $0.dogID == nil)) }
+            .max(by: { $0.timestamp < $1.timestamp })?.timestamp
 
         let totalSec = walks.reduce(0) { $0 + $1.activeSeconds }
         let totalDist = walks.reduce(0.0) { $0 + $1.distanceMeters }
-        let name = dog?.name ?? "狗狗"
+        let name = target?.name ?? "狗狗"
         let goalText = guide.map { "今日建议约 \($0.dailyGoalMinutes) 分钟" } ?? ""
         let poopText = lastPoop.map { "上次便便在 \(ChineseFormat.elapsedSince($0))" } ?? "暂无便便记录"
 
@@ -230,17 +240,24 @@ struct GetLastPoopIntent: AppIntent {
     static let title: LocalizedStringResource = "查询上次便便时间"
     static let description = IntentDescription("查询狗狗最近一次便便距离现在多久以及性状评分。")
 
+    @Parameter(title: "狗狗")
+    var dog: DogAppEntity?
+
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let container = DogWalkModelContainer.makeShared()
-        let context = ModelContext(container)
-        let events = (try? context.fetch(FetchDescriptor<WalkEventEntity>(sortBy: [SortDescriptor(\.timestamp, order: .reverse)]))) ?? []
-        guard let last = events.first(where: { $0.type == .poop }) else {
+        let context = DogWalkModelContainer.shared.mainContext
+        let dogs = (try? context.fetch(FetchDescriptor<DogEntity>())) ?? []
+        let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
+        let targetID = target?.id
+        let events = (try? context.fetch(FetchDescriptor<WalkEventEntity>())) ?? []
+        guard let last = events
+            .filter({ $0.type == .poop && (targetID == nil || $0.dogID == targetID || (dogs.count <= 1 && $0.dogID == nil)) })
+            .max(by: { $0.timestamp < $1.timestamp }) else {
             return .result(value: "暂无便便记录。", dialog: "目前还没有便便记录。")
         }
         let elapsed = ChineseFormat.elapsedSince(last.timestamp)
         let scoreText = last.stoolScore.flatMap { StoolScoreInfo.info(for: $0)?.label }.map { "，\($0)" } ?? ""
-        let msg = "上次便便在 \(ChineseFormat.dateTime(last.timestamp))（\(elapsed)）\(scoreText)。"
+        let msg = "\(target?.name ?? "狗狗")上次便便在 \(ChineseFormat.dateTime(last.timestamp))（\(elapsed)）\(scoreText)。"
         return .result(value: msg, dialog: "\(msg)")
     }
 }

@@ -19,6 +19,7 @@ struct DogsHubView: View {
     @State private var editingDog: DogEntity?
     @State private var showAddWeightSheet = false
     @State private var showVetSummarySheet = false
+    @State private var weightToDelete: WeightEntryEntity?
 
     private var palette: DogWalkThemePalette {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
@@ -78,7 +79,7 @@ struct DogsHubView: View {
                                     .padding(.horizontal, 20)
                                     .padding(.vertical, 11)
                                     .background(palette.accent, in: Capsule())
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(palette.onAccent)
                             }
                             .buttonStyle(.plain)
                         }
@@ -117,6 +118,24 @@ struct DogsHubView: View {
                     VetSummarySheet(dog: dog)
                 }
             }
+            .confirmationDialog(
+                "删除这条体重记录？",
+                isPresented: Binding(
+                    get: { weightToDelete != nil },
+                    set: { if !$0 { weightToDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("删除", role: .destructive) {
+                    if let entry = weightToDelete {
+                        context.delete(entry)
+                        _ = PersistenceHelper.save(context)
+                        session.afterDataChanged(context: context)
+                        weightToDelete = nil
+                    }
+                }
+                Button("取消", role: .cancel) { weightToDelete = nil }
+            }
         }
     }
 
@@ -136,8 +155,8 @@ struct DogsHubView: View {
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(item.id == dog.id ? Color.accentColor : Color(.tertiarySystemGroupedBackground), in: Capsule())
-                                    .foregroundStyle(item.id == dog.id ? .white : .primary)
+                                    .background(item.id == dog.id ? palette.accent : palette.innerChip, in: Capsule())
+                                    .foregroundStyle(item.id == dog.id ? palette.onAccent : palette.primaryText)
                             }
                             .buttonStyle(.plain)
                         }
@@ -150,15 +169,16 @@ struct DogsHubView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(dog.name)
                         .font(.title2.bold())
+                        .foregroundStyle(palette.primaryText)
                     Text([dog.breed.isEmpty ? nil : dog.breed, age?.displayText, dog.energyLevel.shortName]
                         .compactMap { $0 }
                         .joined(separator: " · "))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                     if let birthday = dog.birthday {
                         Text("生日：\(ChineseFormat.fullDate(birthday))")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondaryText)
                     }
                 }
                 Spacer()
@@ -178,17 +198,18 @@ struct DogsHubView: View {
             HStack {
                 Label("遛狗时长参考", systemImage: "figure.walk.motion")
                     .font(.headline)
+                    .foregroundStyle(palette.primaryText)
                 Spacer()
                 Text(guide.isPuppyProtectionMode ? "幼犬保护" : "成犬目标")
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
+                    .background(palette.accent.opacity(0.14), in: Capsule())
+                    .foregroundStyle(palette.accent)
             }
             Text(guide.explanation)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .warmCard(palette, padding: 14)
@@ -199,11 +220,12 @@ struct DogsHubView: View {
             HStack {
                 Label("体重记录", systemImage: "scalemass")
                     .font(.headline)
+                    .foregroundStyle(palette.primaryText)
                 Spacer()
                 if let latest = dogWeights.last {
                     Text(ChineseFormat.weight(latest.kg))
                         .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(palette.accent)
                 }
                 Button {
                     showAddWeightSheet = true
@@ -220,19 +242,19 @@ struct DogsHubView: View {
                         y: .value("体重", entry.kg)
                     )
                     .interpolationMethod(.catmullRom)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(palette.accent)
 
                     AreaMark(
                         x: .value("日期", entry.date),
                         y: .value("体重", entry.kg)
                     )
-                    .foregroundStyle(Color.accentColor.opacity(0.12))
+                    .foregroundStyle(palette.accent.opacity(0.12))
 
                     PointMark(
                         x: .value("日期", entry.date),
                         y: .value("体重", entry.kg)
                     )
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(palette.accent)
                 }
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 4)) { value in
@@ -258,38 +280,58 @@ struct DogsHubView: View {
             } else if let only = dogWeights.first {
                 Text("已记录 1 条（\(ChineseFormat.fullDate(only.date)) · \(ChineseFormat.weight(only.kg))），再记一次即可生成生长曲线。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             } else {
                 Text("还没有体重记录，幼犬期每周称一次最直观。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
 
             if !dogWeights.isEmpty {
-                Divider()
+                Divider().overlay(palette.cardBorder)
                 ForEach(dogWeights.reversed().prefix(4)) { entry in
                     HStack {
                         Text(ChineseFormat.fullDate(entry.date))
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondaryText)
                         if let note = entry.note, !note.isEmpty {
                             Text(note)
                                 .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(palette.secondaryText.opacity(0.75))
                                 .lineLimit(1)
                         }
                         Spacer()
                         Text(ChineseFormat.weight(entry.kg))
                             .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(palette.primaryText)
                         Button(role: .destructive) {
-                            context.delete(entry)
-                            try? context.save()
-                            session.afterDataChanged(context: context)
+                            weightToDelete = entry
                         } label: {
                             Image(systemName: "trash")
                                 .font(.caption2)
+                                .frame(width: 30, height: 30)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("删除 \(ChineseFormat.fullDate(entry.date)) 的体重记录")
                     }
+                }
+
+                if dogWeights.count > 4 {
+                    NavigationLink {
+                        AllWeightsHistoryView(dog: dog)
+                    } label: {
+                        HStack {
+                            Text("查看全部 \(dogWeights.count) 条体重记录")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        .padding(.top, 4)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -306,14 +348,14 @@ struct DogsHubView: View {
                 HStack {
                     Label("社会化清单", systemImage: "sparkles")
                         .font(.headline)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(palette.primaryText)
                     Spacer()
                     Text("\(completedSocialCount) / \(total) 项达标")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(palette.accent)
                     Image(systemName: "chevron.right")
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(palette.secondaryText)
                 }
 
                 Text(stage.badgeText)
@@ -365,12 +407,56 @@ struct DogsHubView: View {
     }
 }
 
+struct AllWeightsHistoryView: View {
+    let dog: DogEntity
+
+    @Environment(\.modelContext) private var context
+    @Environment(WalkSessionManager.self) private var session
+    @Query(sort: \WeightEntryEntity.date, order: .reverse) private var allWeights: [WeightEntryEntity]
+
+    private var dogWeights: [WeightEntryEntity] {
+        allWeights.filter { $0.dogID == dog.id }
+    }
+
+    var body: some View {
+        List {
+            ForEach(dogWeights) { entry in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ChineseFormat.fullDate(entry.date))
+                            .font(.subheadline)
+                        if let note = entry.note, !note.isEmpty {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Text(ChineseFormat.weight(entry.kg))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                }
+            }
+            .onDelete { offsets in
+                for idx in offsets {
+                    context.delete(dogWeights[idx])
+                }
+                _ = PersistenceHelper.save(context)
+                session.afterDataChanged(context: context)
+            }
+        }
+        .navigationTitle("\(dog.name) 全部体重")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct DogEditorSheet: View {
     let dog: DogEntity?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(AppSettingsStore.self) private var settings
     @Environment(WalkSessionManager.self) private var session
+
+    @Query(sort: \DogEntity.createdAt) private var allDogs: [DogEntity]
 
     @State private var name = ""
     @State private var breed = ""
@@ -379,8 +465,11 @@ struct DogEditorSheet: View {
     @State private var energyLevel: EnergyLevel = .medium
     @State private var useCustomGoal = false
     @State private var customDailyGoal = 30
+    @State private var useCustomPuppyCap = false
+    @State private var customPuppyCap = 15
     @State private var avatarItem: PhotosPickerItem?
     @State private var avatarData: Data?
+    @State private var showDeleteDogConfirm = false
 
     var body: some View {
         NavigationStack {
@@ -400,7 +489,7 @@ struct DogEditorSheet: View {
                         .frame(width: 60, height: 60)
                         .clipShape(Circle())
 
-                        PhotosPicker(selection: $avatarItem, matching: .images) {
+                        PhotosPicker(selection: $avatarItem, matching: .images, photoLibrary: .shared()) {
                             Text("选择狗狗真实照片作头像")
                         }
                     }
@@ -421,6 +510,20 @@ struct DogEditorSheet: View {
                     if useCustomGoal {
                         Stepper("每日目标：\(customDailyGoal) 分钟", value: $customDailyGoal, in: 10...240, step: 5)
                     }
+                    Toggle("自定义单次遛狗上限（幼犬/伤愈保护）", isOn: $useCustomPuppyCap)
+                    if useCustomPuppyCap {
+                        Stepper("单次上限：\(customPuppyCap) 分钟", value: $customPuppyCap, in: 5...60, step: 5)
+                    }
+                }
+
+                if dog != nil {
+                    Section {
+                        Button("删除狗狗档案", role: .destructive) {
+                            showDeleteDogConfirm = true
+                        }
+                    } footer: {
+                        Text("删除后将清除该狗狗的体重与社会化打卡记录；历史遛狗轨迹仍会保留。")
+                    }
                 }
             }
             .navigationTitle(dog == nil ? "添加狗狗" : "编辑档案")
@@ -437,16 +540,32 @@ struct DogEditorSheet: View {
                         useCustomGoal = true
                         customDailyGoal = g
                     }
+                    if let cap = dog.customPuppyCapMinutes {
+                        useCustomPuppyCap = true
+                        customPuppyCap = cap
+                    }
                 }
             }
-            .onChange(of: avatarItem) { _, newItem in
-                Task {
-                    if let raw = try? await newItem?.loadTransferable(type: Data.self),
-                       let ui = UIImage(data: raw),
-                       let compressed = ui.jpegData(compressionQuality: 0.75) {
+            .task(id: avatarItem) {
+                guard let item = avatarItem else { return }
+                if let raw = try? await item.loadTransferable(type: Data.self) {
+                    let compressed = await Task.detached(priority: .userInitiated) {
+                        ImageDownsampler.downsampleJPEG(data: raw, maxPixelSize: 512, quality: 0.80)
+                    }.value
+                    if !Task.isCancelled, let compressed {
                         avatarData = compressed
                     }
                 }
+            }
+            .confirmationDialog("确定删除「\(dog?.name ?? "狗狗")」的档案？", isPresented: $showDeleteDogConfirm, titleVisibility: .visible) {
+                Button("删除档案", role: .destructive) {
+                    if let dog {
+                        deleteDog(dog)
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将同时移除该狗狗的体重记录与社会化打卡；历史遛狗轨迹不会被删除。")
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -454,26 +573,29 @@ struct DogEditorSheet: View {
                     Button("保存") {
                         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         let finalName = trimmed.isEmpty ? "小狗" : trimmed
+                        let trimmedBreed = breed.trimmingCharacters(in: .whitespacesAndNewlines)
                         if let dog {
                             dog.name = finalName
-                            dog.breed = breed
+                            dog.breed = trimmedBreed
                             dog.birthday = hasBirthday ? birthday : nil
                             dog.energyLevel = energyLevel
                             dog.customDailyGoalMinutes = useCustomGoal ? customDailyGoal : nil
+                            dog.customPuppyCapMinutes = useCustomPuppyCap ? customPuppyCap : nil
                             dog.avatarData = avatarData
                         } else {
                             let newDog = DogEntity(
                                 name: finalName,
-                                breed: breed,
+                                breed: trimmedBreed,
                                 birthday: hasBirthday ? birthday : nil,
                                 energyLevel: energyLevel,
                                 customDailyGoalMinutes: useCustomGoal ? customDailyGoal : nil,
+                                customPuppyCapMinutes: useCustomPuppyCap ? customPuppyCap : nil,
                                 avatarData: avatarData
                             )
                             context.insert(newDog)
                             settings.selectedDogID = newDog.id
                         }
-                        try? context.save()
+                        _ = PersistenceHelper.save(context)
                         session.syncDogsCatalogToWatch()
                         session.afterDataChanged(context: context)
                         dismiss()
@@ -482,6 +604,36 @@ struct DogEditorSheet: View {
                 }
             }
         }
+    }
+
+    private func deleteDog(_ target: DogEntity) {
+        let targetID = target.id
+        if let weights = try? context.fetch(FetchDescriptor<WeightEntryEntity>()) {
+            for w in weights where w.dogID == targetID { context.delete(w) }
+        }
+        if let exposures = try? context.fetch(FetchDescriptor<SocialExposureEntity>()) {
+            for e in exposures where e.dogID == targetID { context.delete(e) }
+        }
+        if let walks = try? context.fetch(FetchDescriptor<WalkEntity>()) {
+            for w in walks where w.dogIDs.contains(targetID) {
+                w.dogIDs.removeAll { $0 == targetID }
+                w.updatedAt = .now
+            }
+        }
+        if let events = try? context.fetch(FetchDescriptor<WalkEventEntity>()) {
+            for ev in events where ev.dogID == targetID {
+                ev.dogID = nil
+            }
+        }
+        context.delete(target)
+        let remaining = allDogs.first { $0.id != targetID }
+        if settings.selectedDogID == targetID {
+            settings.selectedDogID = remaining?.id
+        }
+        _ = PersistenceHelper.save(context)
+        session.syncDogsCatalogToWatch()
+        session.afterDataChanged(context: context)
+        dismiss()
     }
 }
 
@@ -494,6 +646,12 @@ struct AddWeightSheet: View {
     @State private var date = Date()
     @State private var kgText = ""
     @State private var note = ""
+
+    private var parsedKg: Double? {
+        let normalized = kgText.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        guard let v = Double(normalized), v.isFinite, v >= 0.1, v <= 150 else { return nil }
+        return v
+    }
 
     var body: some View {
         NavigationStack {
@@ -517,14 +675,15 @@ struct AddWeightSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        guard let kg = Double(kgText.replacingOccurrences(of: ",", with: ".")), kg > 0 else { return }
-                        context.insert(WeightEntryEntity(dogID: dog.id, date: date, kg: kg, note: note.isEmpty ? nil : note))
-                        try? context.save()
+                        guard let kg = parsedKg else { return }
+                        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                        context.insert(WeightEntryEntity(dogID: dog.id, date: date, kg: kg, note: trimmedNote.isEmpty ? nil : trimmedNote))
+                        _ = PersistenceHelper.save(context)
                         session.afterDataChanged(context: context)
                         dismiss()
                     }
                     .fontWeight(.semibold)
-                    .disabled((Double(kgText.replacingOccurrences(of: ",", with: ".")) ?? 0) <= 0)
+                    .disabled(parsedKg == nil)
                 }
             }
         }

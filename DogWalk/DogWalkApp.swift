@@ -10,14 +10,25 @@ struct DogWalkApp: App {
     @State private var health = HealthKitManager.shared
     @State private var agentSync = AgentExportService.shared
     @State private var weather = WeatherService.shared
+    @State private var cloudSync = CloudSyncService.shared
     @State private var pendingImportPreview: ImportPreviewSummary?
     @State private var openURLError: String?
 
     init() {
-        let sharedContainer = DogWalkModelContainer.makeShared()
+        let sharedContainer = DogWalkModelContainer.shared
         self.container = sharedContainer
         DogWalkModelContainer.seedInitialDataIfNeeded(context: sharedContainer.mainContext)
+        #if DEBUG
+        if DogWalkModelContainer.isStoreDemoMode {
+            StoreDemoFixtureLoader.populateIfNeeded(
+                context: sharedContainer.mainContext,
+                settings: AppSettingsStore.shared,
+                weather: WeatherService.shared
+            )
+        }
+        #endif
         WalkSessionManager.shared.attach(modelContext: sharedContainer.mainContext)
+        CloudSyncService.shared.attach(modelContext: sharedContainer.mainContext)
     }
 
     var body: some Scene {
@@ -29,8 +40,8 @@ struct DogWalkApp: App {
                 .environment(health)
                 .environment(agentSync)
                 .environment(weather)
-                .tint(Color(hex: settings.uiLayout.customAccentHex ?? settings.uiLayout.theme.defaultAccentHex) ?? .accentColor)
-                .preferredColorScheme(settings.uiLayout.theme == .ultraNight ? .dark : nil)
+                .environment(cloudSync)
+                .preferredColorScheme(DogWalkThemePalette.preferredColorScheme(for: settings.uiLayout))
                 .onOpenURL { url in
                     handleIncomingURL(url)
                 }
@@ -54,14 +65,13 @@ struct DogWalkApp: App {
             let target = dogs.first { $0.id == settings.selectedDogID } ?? dogs.first
             switch url.host {
             case "start":
-                if !session.isRecording {
-                    let guide = target.map { ExerciseGoalEngine.guidance(for: $0.toDTO()) }
-                    session.startPhoneWalk(
-                        dogIDs: target.map { [$0.id] } ?? [],
-                        dogName: target?.name ?? "狗狗",
-                        puppyCapMinutes: guide?.singleWalkCapMinutes
-                    )
-                }
+                let guide = target.map { ExerciseGoalEngine.guidance(for: $0.toDTO()) }
+                session.startPhoneWalk(
+                    dogIDs: target.map { [$0.id] } ?? [],
+                    dogName: target?.name ?? "狗狗",
+                    puppyCapMinutes: guide?.singleWalkCapMinutes,
+                    presentSheet: true
+                )
             case "pee":
                 session.logQuickEvent(type: .pee, dogID: target?.id)
             case "poop":

@@ -5,6 +5,7 @@ public enum DogWalkSchema {
     public static let workoutWalkIDMetadataKey = "com.yunxuanwu.dogwalk.walkID"
     public static let workoutDogIDsMetadataKey = "com.yunxuanwu.dogwalk.dogIDs"
     public static let appGroupID = "group.com.yunxuanwu.dogwalk"
+    public static let iCloudContainerID = "iCloud.com.yunxuanwu.dogwalk"
 }
 
 public enum EnergyLevel: String, Codable, CaseIterable, Sendable, Identifiable {
@@ -38,7 +39,7 @@ public enum EnergyLevel: String, Codable, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    /// 边牧等中大型高能量犬骨骼闭合较晚，默认幼犬保护模式延至 15 月龄。
+    /// 中大型高能量犬骨骼闭合较晚，默认幼犬保护模式延至 15 月龄。
     public var puppyProtectionMonths: Int {
         switch self {
         case .low: 12
@@ -162,6 +163,10 @@ public struct GeoCoordinate: Codable, Hashable, Sendable {
         self.latitude = latitude
         self.longitude = longitude
     }
+
+    public var isValid: Bool {
+        latitude.isFinite && longitude.isFinite && (-90.0...90.0).contains(latitude) && (-180.0...180.0).contains(longitude)
+    }
 }
 
 public struct GeoBounds: Codable, Hashable, Sendable {
@@ -191,6 +196,7 @@ public struct DogProfileDTO: Codable, Hashable, Identifiable, Sendable {
     public var customDailyGoalMinutes: Int?
     public var customPuppyCapMinutes: Int?
     public var avatarFilename: String?
+    public var avatarDataBase64: String?
 
     public init(
         id: UUID = UUID(),
@@ -200,7 +206,8 @@ public struct DogProfileDTO: Codable, Hashable, Identifiable, Sendable {
         energyLevel: EnergyLevel = .high,
         customDailyGoalMinutes: Int? = nil,
         customPuppyCapMinutes: Int? = nil,
-        avatarFilename: String? = nil
+        avatarFilename: String? = nil,
+        avatarDataBase64: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -210,6 +217,7 @@ public struct DogProfileDTO: Codable, Hashable, Identifiable, Sendable {
         self.customDailyGoalMinutes = customDailyGoalMinutes
         self.customPuppyCapMinutes = customPuppyCapMinutes
         self.avatarFilename = avatarFilename
+        self.avatarDataBase64 = avatarDataBase64
     }
 }
 
@@ -279,11 +287,15 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
     public var walkerName: String
     public var hkWorkoutID: UUID?
     public var dogIDs: [UUID]
+    public var tripID: UUID?
     public var placeName: String?
     public var cityName: String?
     public var note: String?
     public var events: [WalkEventDTO]
     public var points: [RoutePoint]
+    public var bounds: GeoBounds?
+    public var photoAssetIDs: [String]?
+    public var inlinePhotosBase64: [String]?
     public var updatedAt: Date
 
     public init(
@@ -299,11 +311,15 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         walkerName: String = "我",
         hkWorkoutID: UUID? = nil,
         dogIDs: [UUID] = [],
+        tripID: UUID? = nil,
         placeName: String? = nil,
         cityName: String? = nil,
         note: String? = nil,
         events: [WalkEventDTO] = [],
         points: [RoutePoint] = [],
+        bounds: GeoBounds? = nil,
+        photoAssetIDs: [String]? = nil,
+        inlinePhotosBase64: [String]? = nil,
         updatedAt: Date = .now
     ) {
         self.schemaVersion = schemaVersion
@@ -318,11 +334,15 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         self.walkerName = walkerName
         self.hkWorkoutID = hkWorkoutID
         self.dogIDs = dogIDs
+        self.tripID = tripID
         self.placeName = placeName
         self.cityName = cityName
         self.note = note
         self.events = events
         self.points = points
+        self.bounds = bounds
+        self.photoAssetIDs = photoAssetIDs
+        self.inlinePhotosBase64 = inlinePhotosBase64
         self.updatedAt = updatedAt
     }
 
@@ -336,12 +356,20 @@ public struct TripEntryDTO: Codable, Hashable, Identifiable, Sendable {
     public var day: Date
     public var text: String
     public var photoAssetIDs: [String]
+    public var inlinePhotosBase64: [String]?
 
-    public init(id: UUID = UUID(), day: Date, text: String, photoAssetIDs: [String] = []) {
+    public init(
+        id: UUID = UUID(),
+        day: Date,
+        text: String,
+        photoAssetIDs: [String] = [],
+        inlinePhotosBase64: [String]? = nil
+    ) {
         self.id = id
         self.day = day
         self.text = text
         self.photoAssetIDs = photoAssetIDs
+        self.inlinePhotosBase64 = inlinePhotosBase64
     }
 }
 
@@ -440,11 +468,68 @@ public struct SocialExposureDTO: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// 整库备份中附带的应用配置快照（常住地、主题布局、提醒与隐私偏好）。
+public struct AppBackupSettingsDTO: Codable, Hashable, Sendable {
+    public var selectedDogID: UUID?
+    public var homeLatitude: Double?
+    public var homeLongitude: Double?
+    public var homeLabel: String
+    public var tripDistanceThresholdKm: Double
+    public var hkWriteMode: HealthKitWorkoutWriteMode
+    public var weatherTipEnabled: Bool
+    public var autoEndGuardEnabled: Bool
+    public var unwalkedReminderEnabled: Bool
+    public var unwalkedReminderHour: Int
+    public var unwalkedReminderMinute: Int
+    public var poopOverdueReminderEnabled: Bool
+    public var poopOverdueHours: Int
+    public var puppyCapAlertEnabled: Bool
+    public var uiLayout: AgentUILayoutSpec
+    public var agentPrivacy: AgentPrivacySettings
+
+    public init(
+        selectedDogID: UUID? = nil,
+        homeLatitude: Double? = nil,
+        homeLongitude: Double? = nil,
+        homeLabel: String = "",
+        tripDistanceThresholdKm: Double = 30,
+        hkWriteMode: HealthKitWorkoutWriteMode = .otherProtectVO2,
+        weatherTipEnabled: Bool = true,
+        autoEndGuardEnabled: Bool = true,
+        unwalkedReminderEnabled: Bool = false,
+        unwalkedReminderHour: Int = 20,
+        unwalkedReminderMinute: Int = 0,
+        poopOverdueReminderEnabled: Bool = false,
+        poopOverdueHours: Int = 14,
+        puppyCapAlertEnabled: Bool = true,
+        uiLayout: AgentUILayoutSpec = .default,
+        agentPrivacy: AgentPrivacySettings = AgentPrivacySettings()
+    ) {
+        self.selectedDogID = selectedDogID
+        self.homeLatitude = homeLatitude
+        self.homeLongitude = homeLongitude
+        self.homeLabel = homeLabel
+        self.tripDistanceThresholdKm = tripDistanceThresholdKm
+        self.hkWriteMode = hkWriteMode
+        self.weatherTipEnabled = weatherTipEnabled
+        self.autoEndGuardEnabled = autoEndGuardEnabled
+        self.unwalkedReminderEnabled = unwalkedReminderEnabled
+        self.unwalkedReminderHour = unwalkedReminderHour
+        self.unwalkedReminderMinute = unwalkedReminderMinute
+        self.poopOverdueReminderEnabled = poopOverdueReminderEnabled
+        self.poopOverdueHours = poopOverdueHours
+        self.puppyCapAlertEnabled = puppyCapAlertEnabled
+        self.uiLayout = uiLayout
+        self.agentPrivacy = agentPrivacy
+    }
+}
+
 /// 统一的交换包格式：同时服务于 Watch -> iPhone transferFile、多人 `.dogwalk` 分享与全量备份恢复。
 public struct DogWalkTransferEnvelope: Codable, Sendable {
     public var schemaVersion: String
     public var exportedAt: Date
     public var appName: String
+    public var isFullBackup: Bool?
     public var dogs: [DogProfileDTO]
     public var walkers: [WalkerDTO]
     public var walks: [WalkRecordDTO]
@@ -453,11 +538,13 @@ public struct DogWalkTransferEnvelope: Codable, Sendable {
     public var weights: [WeightEntryDTO]
     public var socialItems: [SocialItemDTO]
     public var socialExposures: [SocialExposureDTO]
+    public var settings: AppBackupSettingsDTO?
 
     public init(
         schemaVersion: String = DogWalkSchema.version,
         exportedAt: Date = .now,
         appName: String = "带狗去",
+        isFullBackup: Bool? = nil,
         dogs: [DogProfileDTO] = [],
         walkers: [WalkerDTO] = [],
         walks: [WalkRecordDTO] = [],
@@ -465,11 +552,13 @@ public struct DogWalkTransferEnvelope: Codable, Sendable {
         trips: [TripDTO] = [],
         weights: [WeightEntryDTO] = [],
         socialItems: [SocialItemDTO] = [],
-        socialExposures: [SocialExposureDTO] = []
+        socialExposures: [SocialExposureDTO] = [],
+        settings: AppBackupSettingsDTO? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
         self.appName = appName
+        self.isFullBackup = isFullBackup
         self.dogs = dogs
         self.walkers = walkers
         self.walks = walks
@@ -478,6 +567,7 @@ public struct DogWalkTransferEnvelope: Codable, Sendable {
         self.weights = weights
         self.socialItems = socialItems
         self.socialExposures = socialExposures
+        self.settings = settings
     }
 }
 
@@ -498,7 +588,7 @@ public enum AgentPrivacyMode: String, Codable, CaseIterable, Sendable, Identifia
 
     public var detailText: String {
         switch self {
-        case .homeRadius: "自动裁掉距离家半径内的轨迹点并隐藏该区域事件坐标。"
+        case .homeRadius: "自动裁掉距离家半径内的轨迹点并隐藏该区域事件坐标与门牌；未设常住地时安全降级为仅导出城市。"
         case .placeNameOnly: "只输出城市、公园名、时长与距离，不生成 GPX 坐标点。"
         case .exact: "保留完整 GPS 轨迹与坐标，请注意所选文件夹及模型隐私。"
         }
@@ -541,6 +631,7 @@ public struct AgentManifest: Codable, Sendable {
     public var appName: String
     public var exportedAt: Date
     public var privacyMode: AgentPrivacyMode
+    public var effectivePrivacyMode: AgentPrivacyMode?
     public var homeRedactionRadiusMeters: Double?
     public var includedCategories: [String]
     public var walkCount: Int
@@ -551,6 +642,7 @@ public struct AgentManifest: Codable, Sendable {
         appName: String = "带狗去",
         exportedAt: Date = .now,
         privacyMode: AgentPrivacyMode,
+        effectivePrivacyMode: AgentPrivacyMode? = nil,
         homeRedactionRadiusMeters: Double?,
         includedCategories: [String],
         walkCount: Int,
@@ -560,6 +652,7 @@ public struct AgentManifest: Codable, Sendable {
         self.appName = appName
         self.exportedAt = exportedAt
         self.privacyMode = privacyMode
+        self.effectivePrivacyMode = effectivePrivacyMode ?? privacyMode
         self.homeRedactionRadiusMeters = homeRedactionRadiusMeters
         self.includedCategories = includedCategories
         self.walkCount = walkCount
@@ -703,6 +796,16 @@ public struct AgentInboxProposal: Codable, Hashable, Identifiable, Sendable {
 }
 
 public enum DogWalkJSON {
+    private static let fractionalISOStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardISOStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
+    public static func parseISO8601(_ raw: String) -> Date? {
+        if let date = try? fractionalISOStyle.parse(raw) {
+            return date
+        }
+        return try? standardISOStyle.parse(raw)
+    }
+
     public static func makeEncoder(prettyPrinted: Bool = true) -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -717,14 +820,7 @@ public enum DogWalkJSON {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let raw = try container.decode(String.self)
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = fractional.date(from: raw) {
-                return date
-            }
-            let standard = ISO8601DateFormatter()
-            standard.formatOptions = [.withInternetDateTime]
-            if let date = standard.date(from: raw) {
+            if let date = parseISO8601(raw) {
                 return date
             }
             throw DecodingError.dataCorruptedError(

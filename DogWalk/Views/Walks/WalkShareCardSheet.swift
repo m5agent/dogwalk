@@ -16,10 +16,17 @@ struct WalkShareCardSheet: View {
     let events: [WalkEventEntity]
     let dogs: [DogEntity]
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppSettingsStore.self) private var settings
+
     @State private var cardTheme: CardTheme = .warmPaper
     @State private var hideExactLocation = true
     @State private var renderedImage: UIImage?
+
+    private var palette: DogWalkThemePalette {
+        DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
+    }
 
     private var dogNames: String {
         let names = dogs.filter { walk.dogIDs.contains($0.id) }.map(\.name)
@@ -28,6 +35,53 @@ struct WalkShareCardSheet: View {
 
     private var coverPhotoData: Data? {
         walk.inlinePhotoDatas.first ?? dogs.first { walk.dogIDs.contains($0.id) }?.avatarData ?? dogs.first?.avatarData
+    }
+
+    /// 隐私裁切后的轨迹点：先裁家附近隐私区，再至少裁去起终点各 150m（或 15%），确保社交分享不暴露精确住址。
+    private var sanitizedRoutePoints: [RoutePoint] {
+        let raw = walk.routePoints
+        guard raw.count >= 2 else { return [] }
+        guard hideExactLocation else { return raw }
+
+        var working = raw
+        if let home = settings.homeCoordinate, home.isValid {
+            let privacy = AgentPrivacySettings(
+                mode: .homeRadius,
+                homeCenter: home,
+                homeRadiusMeters: max(200, settings.agentPrivacy.homeRadiusMeters),
+                includeRoutes: true
+            )
+            let redacted = PrivacyRedactor.redact(walk: walk.toDTO(), settings: privacy)
+            working = redacted.points
+        }
+
+        return Self.trimEndpoints(points: working, minDistanceMeters: 150, minFraction: 0.15)
+    }
+
+    private static func trimEndpoints(points: [RoutePoint], minDistanceMeters: Double, minFraction: Double) -> [RoutePoint] {
+        guard points.count >= 6 else { return [] }
+
+        var startIdx = 0
+        var accStart = 0.0
+        let minCountTrim = max(1, Int((Double(points.count) * minFraction).rounded(.up)))
+        while startIdx + 1 < points.count && (accStart < minDistanceMeters || startIdx < minCountTrim) {
+            let a = GeoCoordinate(latitude: points[startIdx].latitude, longitude: points[startIdx].longitude)
+            let b = GeoCoordinate(latitude: points[startIdx + 1].latitude, longitude: points[startIdx + 1].longitude)
+            accStart += GeoMath.distanceMeters(from: a, to: b)
+            startIdx += 1
+        }
+
+        var endIdx = points.count - 1
+        var accEnd = 0.0
+        while endIdx - 1 > startIdx && (accEnd < minDistanceMeters || (points.count - 1 - endIdx) < minCountTrim) {
+            let a = GeoCoordinate(latitude: points[endIdx].latitude, longitude: points[endIdx].longitude)
+            let b = GeoCoordinate(latitude: points[endIdx - 1].latitude, longitude: points[endIdx - 1].longitude)
+            accEnd += GeoMath.distanceMeters(from: a, to: b)
+            endIdx -= 1
+        }
+
+        guard endIdx - startIdx >= 1 else { return [] }
+        return Array(points[startIdx...endIdx])
     }
 
     var body: some View {
@@ -50,16 +104,15 @@ struct WalkShareCardSheet: View {
 
                         Toggle(isOn: $hideExactLocation) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("隐藏真实地址与地标（防暴露住址）")
+                                Text("隐藏真实地址与起终点（防暴露住址）")
                                     .font(.subheadline.weight(.medium))
-                                Text("开启后隐去小区/公园具体地名与起终点，仅展示抽象轨迹轮廓。")
+                                Text("开启后隐去小区/公园具体地名，并裁去家附近与起终点各 ≥150 米轨迹，仅展示抽象轮廓。")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
                     }
-                    .padding(16)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                    .warmCard(palette, padding: 16)
 
                     if let renderedImage {
                         ShareLink(
@@ -70,120 +123,132 @@ struct WalkShareCardSheet: View {
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 14)
-                                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
-                                .foregroundStyle(.white)
+                                .background(palette.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .foregroundStyle(palette.onAccent)
                         }
                     }
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(palette.canvas.ignoresSafeArea())
             .navigationTitle("生成分享卡片")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
-            .onAppear { renderCardImage() }
-            .onChange(of: cardTheme) { _, _ in renderCardImage() }
-            .onChange(of: hideExactLocation) { _, _ in renderCardImage() }
+            .task(id: "\(cardTheme.rawValue)-\(hideExactLocation)") {
+                renderCardImage()
+            }
         }
     }
 
     private var shareCardCanvas: some View {
         let isDark = (cardTheme == .ultraDark || cardTheme == .photo)
         let fg: Color = isDark ? .white : Color(hex: "#26211B")!
-        let subFg: Color = isDark ? .white.opacity(0.75) : Color(hex: "#756B5E")!
+        let subFg: Color = isDark ? .white.opacity(0.78) : Color(hex: "#6B6155")!
         let accent: Color = {
             switch cardTheme {
             case .warmPaper: Color(hex: "#27855B")!
-            case .oatLatte: Color(hex: "#8F6B50")!
+            case .oatLatte: Color(hex: "#7D5B42")!
             case .ultraDark: Color(hex: "#FF6B2B")!
             case .photo: Color(hex: "#FF9F5A")!
             }
         }()
 
-        return ZStack {
-            // 背景层
-            switch cardTheme {
-            case .warmPaper:
-                LinearGradient(colors: [Color(hex: "#FBF7EF")!, Color(hex: "#F2E9DA")!], startPoint: .topLeading, endPoint: .bottomTrailing)
-            case .oatLatte:
-                LinearGradient(colors: [Color(hex: "#FAF3EB")!, Color(hex: "#EFE2D4")!], startPoint: .topLeading, endPoint: .bottomTrailing)
-            case .ultraDark:
-                LinearGradient(colors: [Color(hex: "#191E28")!, Color(hex: "#0D1016")!], startPoint: .topLeading, endPoint: .bottomTrailing)
-            case .photo:
-                if let data = coverPhotoData, let uiImg = UIImage(data: data) {
+        return VStack(alignment: .leading, spacing: 14) {
+            // 顶部标题与日期
+            HStack {
+                Label("带狗去", systemImage: "pawprint.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background((isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.85)), in: Capsule())
+                Spacer()
+                Text(ChineseFormat.fullDate(walk.startDate))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(subFg)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("带 \(dogNames) 去散步")
+                    .font(.title2.bold())
+                    .foregroundStyle(fg)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(hideExactLocation
+                     ? "\(walk.cityName ?? "户外小径") · 已开启位置隐私"
+                     : (walk.placeName ?? walk.cityName ?? "户外散步"))
+                    .font(.caption)
+                    .foregroundStyle(subFg)
+                    .lineLimit(1)
+            }
+
+            // 中间抽象轨迹艺术画布（先脱敏再归一化，无底图门牌）
+            AbstractRouteSilhouetteView(
+                points: sanitizedRoutePoints,
+                strokeColor: accent,
+                placeholderColor: subFg
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(14)
+            .background((isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.68)), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+            // 底部核心数据
+            HStack(spacing: 0) {
+                cardStat(label: "时长", value: ChineseFormat.duration(TimeInterval(walk.activeSeconds)), fg: fg, sub: subFg)
+                Spacer()
+                cardStat(label: "距离", value: ChineseFormat.distance(walk.distanceMeters), fg: fg, sub: subFg)
+                Spacer()
+                let pee = events.filter { $0.type == .pee }.count
+                let poop = events.filter { $0.type == .poop }.count
+                cardStat(label: "排泄", value: "尿\(pee) · 便\(poop)", fg: fg, sub: subFg)
+            }
+            .padding(.horizontal, 4)
+
+            if let note = walk.note, !note.isEmpty {
+                Text("“\(note)”")
+                    .font(.caption)
+                    .foregroundStyle(subFg)
+                    .lineLimit(2)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            cardBackgroundLayer
+        }
+        .clipped()
+    }
+
+    @ViewBuilder
+    private var cardBackgroundLayer: some View {
+        switch cardTheme {
+        case .warmPaper:
+            LinearGradient(colors: [Color(hex: "#FBF7EF")!, Color(hex: "#F2E9DA")!], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .oatLatte:
+            LinearGradient(colors: [Color(hex: "#FAF3EB")!, Color(hex: "#EFE2D4")!], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .ultraDark:
+            LinearGradient(colors: [Color(hex: "#191E28")!, Color(hex: "#0D1016")!], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .photo:
+            if let data = coverPhotoData, let uiImg = UIImage(data: data) {
+                GeometryReader { geo in
                     Image(uiImage: uiImg)
                         .resizable()
                         .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
                         .overlay(
                             LinearGradient(
-                                colors: [.black.opacity(0.35), .black.opacity(0.18), .black.opacity(0.78)],
+                                colors: [.black.opacity(0.38), .black.opacity(0.20), .black.opacity(0.80)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
-                } else {
-                    LinearGradient(colors: [Color(hex: "#205B45")!, Color(hex: "#11362A")!], startPoint: .top, endPoint: .bottom)
                 }
+            } else {
+                LinearGradient(colors: [Color(hex: "#205B45")!, Color(hex: "#11362A")!], startPoint: .top, endPoint: .bottom)
             }
-
-            VStack(alignment: .leading, spacing: 14) {
-                // 顶部标题与日期
-                HStack {
-                    Label("带狗去", systemImage: "pawprint.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background((isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.85)), in: Capsule())
-                    Spacer()
-                    Text(ChineseFormat.fullDate(walk.startDate))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(subFg)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("带 \(dogNames) 去散步")
-                        .font(.title2.bold())
-                        .foregroundStyle(fg)
-                    Text(hideExactLocation
-                         ? "\(walk.cityName ?? "户外小径") · 已开启位置隐私"
-                         : (walk.placeName ?? walk.cityName ?? "户外散步"))
-                        .font(.caption)
-                        .foregroundStyle(subFg)
-                }
-
-                // 中间抽象轨迹艺术画布（无底图门牌，纯净美观）
-                AbstractRouteSilhouetteView(
-                    points: walk.routePoints,
-                    strokeColor: accent,
-                    hideEndpoints: hideExactLocation
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(14)
-                .background((isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.68)), in: RoundedRectangle(cornerRadius: 18))
-
-                // 底部核心数据
-                HStack(spacing: 0) {
-                    cardStat(label: "时长", value: ChineseFormat.duration(TimeInterval(walk.activeSeconds)), fg: fg, sub: subFg)
-                    Spacer()
-                    cardStat(label: "距离", value: ChineseFormat.distance(walk.distanceMeters), fg: fg, sub: subFg)
-                    Spacer()
-                    let pee = events.filter { $0.type == .pee }.count
-                    let poop = events.filter { $0.type == .poop }.count
-                    cardStat(label: "排泄", value: "尿\(pee) · 便\(poop)", fg: fg, sub: subFg)
-                }
-                .padding(.horizontal, 4)
-
-                if let note = walk.note, !note.isEmpty {
-                    Text("“\(note)”")
-                        .font(.caption)
-                        .foregroundStyle(subFg)
-                        .lineLimit(2)
-                }
-            }
-            .padding(20)
         }
     }
 
@@ -199,6 +264,7 @@ struct WalkShareCardSheet: View {
         let renderer = ImageRenderer(
             content: shareCardCanvas
                 .frame(width: 360, height: 480)
+                .clipped()
                 .environment(\.locale, ChineseFormat.locale)
         )
         renderer.scale = 3.0
@@ -209,7 +275,7 @@ struct WalkShareCardSheet: View {
 struct AbstractRouteSilhouetteView: View {
     let points: [RoutePoint]
     let strokeColor: Color
-    let hideEndpoints: Bool
+    let placeholderColor: Color
 
     var body: some View {
         GeometryReader { geo in
@@ -220,33 +286,29 @@ struct AbstractRouteSilhouetteView: View {
                 let maxLat = lats.max() ?? 0
                 let minLon = lons.min() ?? 0
                 let maxLon = lons.max() ?? 0
+                let midLat = (minLat + maxLat) / 2
+                let cosLat = max(0.2, cos(midLat * .pi / 180.0))
+
                 let spanLat = max(maxLat - minLat, 0.0003)
-                let spanLon = max(maxLon - minLon, 0.0003)
+                let spanLonScaled = max((maxLon - minLon) * cosLat, 0.0003)
                 let inset: CGFloat = 14
                 let w = max(1, geo.size.width - inset * 2)
                 let h = max(1, geo.size.height - inset * 2)
-                let scale = min(w / spanLon, h / spanLat)
-                let xPad = (geo.size.width - spanLon * scale) / 2
+                let scale = min(w / spanLonScaled, h / spanLat)
+                let xPad = (geo.size.width - spanLonScaled * scale) / 2
                 let yPad = (geo.size.height - spanLat * scale) / 2
 
                 let cgPoints: [CGPoint] = points.map { p in
                     CGPoint(
-                        x: xPad + (p.longitude - minLon) * scale,
+                        x: xPad + (p.longitude - minLon) * cosLat * scale,
                         y: yPad + (maxLat - p.latitude) * scale
                     )
                 }
 
-                // 若开启隐藏位置，则轻度裁去起终点前/后 6% 的轨迹点，只保留抽象图形
-                let displayPoints: [CGPoint] = {
-                    guard hideEndpoints, cgPoints.count > 10 else { return cgPoints }
-                    let trim = max(1, Int(Double(cgPoints.count) * 0.06))
-                    return Array(cgPoints[trim..<(cgPoints.count - trim)])
-                }()
-
                 Path { path in
-                    guard let first = displayPoints.first else { return }
+                    guard let first = cgPoints.first else { return }
                     path.move(to: first)
-                    for pt in displayPoints.dropFirst() {
+                    for pt in cgPoints.dropFirst() {
                         path.addLine(to: pt)
                     }
                 }
@@ -255,10 +317,10 @@ struct AbstractRouteSilhouetteView: View {
                 VStack(spacing: 6) {
                     Image(systemName: "pawprint.fill")
                         .font(.largeTitle)
-                        .foregroundStyle(strokeColor.opacity(0.45))
+                        .foregroundStyle(strokeColor.opacity(0.55))
                     Text("轻松散步时光")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(placeholderColor)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }

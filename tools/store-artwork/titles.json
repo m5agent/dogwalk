@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "brand": "带狗去 · DogWalk",
+  "exampleLabel": "示例数据与界面展示",
+  "slides": [
+    {
+      "id": "home",
+      "sourcePrefix": "01",
+      "outputStem": "01_今日遛狗总览",
+      "headline": [
+        "出门先看天气",
+        "每日遛狗目标一目了然"
+      ],
+      "emphasisLine": 1,
+      "accent": "forest",
+      "subtitle": "Apple 天气防烫爪提示，一键开遛与随手记尿便"
+    },
+    {
+      "id": "active-walk",
+      "sourcePrefix": "02",
+      "outputStem": "02_实况轨迹与打点",
+      "headline": [
+        "精准散步轨迹",
+        "单手秒记尿便与社会化"
+      ],
+      "emphasisLine": 1,
+      "accent": "amber",
+      "subtitle": "自动贴合大陆地图道路，支持 Apple Watch 独立记录"
+    },
+    {
+      "id": "footprints",
+      "sourcePrefix": "03",
+      "outputStem": "03_城市足迹与旅行",
+      "headline": [
+        "每条走过的路",
+        "沉淀成专属足迹与旅行"
+      ],
+      "emphasisLine": 1,
+      "accent": "forest",
+      "subtitle": "自动聚类常去公园，30 公里以上远途一键建日记"
+    },
+    {
+      "id": "stats",
+      "sourcePrefix": "04",
+      "outputStem": "04_运动与排泄统计",
+      "headline": [
+        "运动与排泄节律",
+        "周月变化清晰回看"
+      ],
+      "emphasisLine": 0,
+      "accent": "amber",
+      "subtitle": "多狗严格隔离统计，默认护 VO2 Max 写入健康"
+    },
+    {
+      "id": "dogs",
+      "sourcePrefix": "05",
+      "outputStem": "05_幼犬成长与社会化",
+      "headline": [
+        "幼犬护膝上限",
+        "陪它稳稳度过社会化期"
+      ],
+      "emphasisLine": 0,
+      "accent": "forest",
+      "subtitle": "40 项社会化体验清单、体重曲线与兽医摘要"
+    },
+    {
+      "id": "ai-theme",
+      "sourcePrefix": "06",
+      "outputStem": "06_AI界面自由定制",
+      "headline": [
+        "复制一句提示词",
+        "让任意 AI 定制你的界面"
+      ],
+      "emphasisLine": 1,
+      "accent": "amber",
+      "subtitle": "免服务器与 MCP，粘贴纯 JSON 即刻预览并同步手表"
+    }
+  ]
+}

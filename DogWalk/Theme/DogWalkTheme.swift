@@ -3,135 +3,240 @@ import SwiftUI
 
 struct DogWalkThemePalette {
     let preset: AppThemePreset
+    let themeDisplayName: String
     let canvas: Color
+    let canvasGradientEnd: Color?
     let card: Color
     let innerChip: Color
     let cardBorder: Color
     let shadowColor: Color
+    let shadowIntensity: Double
     let accent: Color
+    let onAccent: Color
     let secondaryAccent: Color
     let primaryText: Color
     let secondaryText: Color
     let cardRadius: CGFloat
+    let surfaceStyle: AgentSurfaceStyle
+    let typography: AgentTypographyStyle
+    let density: AgentLayoutDensity
     let isDarkCanvas: Bool
 
-    static func resolve(spec: AgentUILayoutSpec, systemScheme: ColorScheme) -> DogWalkThemePalette {
-        let radius = CGFloat(spec.cornerStyle.radius)
-        let customAccent = spec.customAccentHex.flatMap { Color(hex: $0) }
+    var fontDesign: Font.Design {
+        switch typography {
+        case .rounded: .rounded
+        case .editorialSerif: .serif
+        case .modernSans: .default
+        case .technicalMono: .monospaced
+        }
+    }
 
-        switch spec.theme {
+    var sectionSpacing: CGFloat {
+        CGFloat(density.sectionSpacing)
+    }
+
+    var defaultCardPadding: CGFloat {
+        CGFloat(density.cardPadding)
+    }
+
+    static func preferredColorScheme(for spec: AgentUILayoutSpec) -> ColorScheme? {
+        if let appearance = spec.themeTokens?.appearance {
+            switch appearance {
+            case .system: return nil
+            case .light: return .light
+            case .dark: return .dark
+            }
+        }
+        return spec.theme == .ultraNight ? .dark : nil
+    }
+
+    static func resolve(spec: AgentUILayoutSpec, systemScheme: ColorScheme) -> DogWalkThemePalette {
+        let tokens = spec.themeTokens
+        let effectiveDark: Bool = {
+            if let app = tokens?.appearance {
+                switch app {
+                case .dark: return true
+                case .light: return false
+                case .system: return systemScheme == .dark
+                }
+            }
+            return spec.theme == .ultraNight || systemScheme == .dark
+        }()
+
+        let base = basePresetPalette(preset: spec.theme, isDark: effectiveDark)
+        let override = effectiveDark ? (tokens?.darkPalette ?? tokens?.lightPalette) : tokens?.lightPalette
+
+        let resolvedAccentHex = override?.accentHex ?? spec.customAccentHex
+        let resolvedAccent = resolvedAccentHex.flatMap { Color(hex: $0) } ?? base.accent
+        let resolvedOnAccent: Color = {
+            if let explicit = override?.onAccentHex.flatMap({ Color(hex: $0) }) {
+                return explicit
+            }
+            if let hex = resolvedAccentHex, let auto = contrastingForeground(forHex: hex) {
+                return auto
+            }
+            return base.onAccent
+        }()
+
+        let radius = CGFloat(tokens?.cardCornerRadius ?? spec.cornerStyle.radius)
+        let surface = tokens?.surfaceStyle ?? .warmPaper
+        let typography = tokens?.typography ?? .modernSans
+        let density = tokens?.density ?? .comfortable
+        let shadowIntensity = tokens?.shadowIntensity ?? 1.0
+        let displayName = tokens?.customThemeName ?? spec.theme.displayName
+
+        return DogWalkThemePalette(
+            preset: spec.theme,
+            themeDisplayName: displayName,
+            canvas: override?.canvasHex.flatMap { Color(hex: $0) } ?? base.canvas,
+            canvasGradientEnd: override?.canvasGradientEndHex.flatMap { Color(hex: $0) },
+            card: override?.cardHex.flatMap { Color(hex: $0) } ?? base.card,
+            innerChip: override?.innerChipHex.flatMap { Color(hex: $0) } ?? base.innerChip,
+            cardBorder: override?.cardBorderHex.flatMap { Color(hex: $0) } ?? base.cardBorder,
+            shadowColor: base.shadowColor,
+            shadowIntensity: shadowIntensity,
+            accent: resolvedAccent,
+            onAccent: resolvedOnAccent,
+            secondaryAccent: override?.secondaryAccentHex.flatMap { Color(hex: $0) } ?? base.secondaryAccent,
+            primaryText: override?.primaryTextHex.flatMap { Color(hex: $0) } ?? base.primaryText,
+            secondaryText: override?.secondaryTextHex.flatMap { Color(hex: $0) } ?? base.secondaryText,
+            cardRadius: radius,
+            surfaceStyle: surface,
+            typography: typography,
+            density: density,
+            isDarkCanvas: effectiveDark
+        )
+    }
+
+    private struct BaseColors {
+        let canvas: Color
+        let card: Color
+        let innerChip: Color
+        let cardBorder: Color
+        let shadowColor: Color
+        let accent: Color
+        let onAccent: Color
+        let secondaryAccent: Color
+        let primaryText: Color
+        let secondaryText: Color
+    }
+
+    private static func basePresetPalette(preset: AppThemePreset, isDark: Bool) -> BaseColors {
+        switch preset {
         case .sunlitMeadow:
-            if systemScheme == .dark {
-                return DogWalkThemePalette(
-                    preset: .sunlitMeadow,
+            if isDark {
+                return BaseColors(
                     canvas: Color(hex: "#151916")!,
                     card: Color(hex: "#1F2621")!,
                     innerChip: Color(hex: "#28322B")!,
                     cardBorder: Color(hex: "#324036")!,
                     shadowColor: .black.opacity(0.32),
-                    accent: customAccent ?? Color(hex: "#3CC484")!,
+                    accent: Color(hex: "#3CC484")!,
+                    onAccent: Color(hex: "#0F1A14")!,
                     secondaryAccent: Color(hex: "#F2915C")!,
                     primaryText: Color(hex: "#F5F3EE")!,
-                    secondaryText: Color(hex: "#A8B2AA")!,
-                    cardRadius: radius,
-                    isDarkCanvas: true
+                    secondaryText: Color(hex: "#A8B2AA")!
                 )
             }
-            return DogWalkThemePalette(
-                preset: .sunlitMeadow,
+            return BaseColors(
                 canvas: Color(hex: "#FAF6EE")!,
                 card: Color(hex: "#FFFDF9")!,
                 innerChip: Color(hex: "#F3ECE0")!,
                 cardBorder: Color(hex: "#EAE0CE")!,
                 shadowColor: Color(hex: "#7A5D3A")!.opacity(0.08),
-                accent: customAccent ?? Color(hex: "#27855B")!,
+                accent: Color(hex: "#27855B")!,
+                onAccent: .white,
                 secondaryAccent: Color(hex: "#E87A48")!,
                 primaryText: Color(hex: "#26211B")!,
-                secondaryText: Color(hex: "#756B5E")!,
-                cardRadius: radius,
-                isDarkCanvas: false
+                secondaryText: Color(hex: "#6B6155")!
             )
 
         case .oatLatte:
-            if systemScheme == .dark {
-                return DogWalkThemePalette(
-                    preset: .oatLatte,
+            if isDark {
+                return BaseColors(
                     canvas: Color(hex: "#191513")!,
                     card: Color(hex: "#251F1C")!,
                     innerChip: Color(hex: "#322A25")!,
                     cardBorder: Color(hex: "#423630")!,
                     shadowColor: .black.opacity(0.35),
-                    accent: customAccent ?? Color(hex: "#CFA687")!,
+                    accent: Color(hex: "#CFA687")!,
+                    onAccent: Color(hex: "#191513")!,
                     secondaryAccent: Color(hex: "#EC94A7")!,
                     primaryText: Color(hex: "#FAF4EE")!,
-                    secondaryText: Color(hex: "#B8AAA0")!,
-                    cardRadius: radius,
-                    isDarkCanvas: true
+                    secondaryText: Color(hex: "#B8AAA0")!
                 )
             }
-            return DogWalkThemePalette(
-                preset: .oatLatte,
+            return BaseColors(
                 canvas: Color(hex: "#F8F2EC")!,
                 card: Color(hex: "#FFFDFA")!,
                 innerChip: Color(hex: "#F1E7DC")!,
                 cardBorder: Color(hex: "#E7DACA")!,
                 shadowColor: Color(hex: "#785840")!.opacity(0.09),
-                accent: customAccent ?? Color(hex: "#8F6B50")!,
+                accent: Color(hex: "#7D5B42")!,
+                onAccent: .white,
                 secondaryAccent: Color(hex: "#DF7C91")!,
                 primaryText: Color(hex: "#2C221B")!,
-                secondaryText: Color(hex: "#7D6B5E")!,
-                cardRadius: radius,
-                isDarkCanvas: false
+                secondaryText: Color(hex: "#6F5E52")!
             )
 
         case .ultraNight:
-            return DogWalkThemePalette(
-                preset: .ultraNight,
+            return BaseColors(
                 canvas: Color(hex: "#101319")!,
                 card: Color(hex: "#1A1F28")!,
                 innerChip: Color(hex: "#242B37")!,
                 cardBorder: Color(hex: "#2F3747")!,
                 shadowColor: .black.opacity(0.42),
-                accent: customAccent ?? Color(hex: "#FF6B2B")!,
+                accent: Color(hex: "#FF6B2B")!,
+                onAccent: Color(hex: "#101319")!,
                 secondaryAccent: Color(hex: "#34C77B")!,
                 primaryText: Color(hex: "#F5F7FA")!,
-                secondaryText: Color(hex: "#9BA5B5")!,
-                cardRadius: radius,
-                isDarkCanvas: true
+                secondaryText: Color(hex: "#9BA5B5")!
             )
 
         case .sunsetCoast:
-            if systemScheme == .dark {
-                return DogWalkThemePalette(
-                    preset: .sunsetCoast,
+            if isDark {
+                return BaseColors(
                     canvas: Color(hex: "#191423")!,
                     card: Color(hex: "#251E34")!,
                     innerChip: Color(hex: "#322845")!,
                     cardBorder: Color(hex: "#43365B")!,
                     shadowColor: .black.opacity(0.38),
-                    accent: customAccent ?? Color(hex: "#FF7058")!,
+                    accent: Color(hex: "#FF7058")!,
+                    onAccent: Color(hex: "#191423")!,
                     secondaryAccent: Color(hex: "#F8B34C")!,
                     primaryText: Color(hex: "#FBF5F2")!,
-                    secondaryText: Color(hex: "#B7AAC8")!,
-                    cardRadius: radius,
-                    isDarkCanvas: true
+                    secondaryText: Color(hex: "#B7AAC8")!
                 )
             }
-            return DogWalkThemePalette(
-                preset: .sunsetCoast,
+            return BaseColors(
                 canvas: Color(hex: "#FCF3EE")!,
                 card: Color(hex: "#FFFBF9")!,
                 innerChip: Color(hex: "#F7E6DE")!,
                 cardBorder: Color(hex: "#EED6CA")!,
                 shadowColor: Color(hex: "#8F4D3E")!.opacity(0.08),
-                accent: customAccent ?? Color(hex: "#E85B48")!,
+                accent: Color(hex: "#C9412F")!,
+                onAccent: .white,
                 secondaryAccent: Color(hex: "#F2A23C")!,
                 primaryText: Color(hex: "#2C1E1C")!,
-                secondaryText: Color(hex: "#7E6460")!,
-                cardRadius: radius,
-                isDarkCanvas: false
+                secondaryText: Color(hex: "#6E5652")!
             )
         }
+    }
+
+    /// 根据 WCAG 2.1 相对亮度为自定义主色自动选择深/浅前景色，确保按钮文字对比度 >= 4.5:1。
+    static func contrastingForeground(forHex hex: String) -> Color? {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else { return nil }
+        func linearize(_ c: Double) -> Double {
+            c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let r = linearize(Double((value >> 16) & 0xFF) / 255.0)
+        let g = linearize(Double((value >> 8) & 0xFF) / 255.0)
+        let b = linearize(Double(value & 0xFF) / 255.0)
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        let contrastWhite = (1.0 + 0.05) / (luminance + 0.05)
+        let contrastDark = (luminance + 0.05) / (0.01 + 0.05)
+        return contrastDark > contrastWhite ? Color(hex: "#121212")! : .white
     }
 
     static func defaultGreeting(dogName: String, now: Date = .now) -> (headline: String, subtitle: String) {
@@ -164,23 +269,90 @@ extension Color {
 
 struct WarmCardModifier: ViewModifier {
     let palette: DogWalkThemePalette
-    var padding: CGFloat = 16
+    var padding: CGFloat? = nil
+    var customBackground: Color? = nil
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+        let effectivePadding = padding ?? palette.defaultCardPadding
+        let shadowAlpha = max(0, min(1.5, palette.shadowIntensity))
+
+        content
+            .padding(effectivePadding)
+            .background {
+                if let customBackground {
+                    shape.fill(customBackground)
+                } else {
+                    switch palette.surfaceStyle {
+                    case .warmPaper:
+                        shape.fill(palette.card)
+                    case .liquidGlass:
+                        shape.fill(.ultraThinMaterial)
+                            .overlay(shape.fill(palette.card.opacity(palette.isDarkCanvas ? 0.35 : 0.55)))
+                    case .softElevated:
+                        shape.fill(palette.card)
+                    case .outlinedMinimal:
+                        shape.fill(palette.card)
+                    case .tintedGradient:
+                        shape.fill(
+                            LinearGradient(
+                                colors: [palette.card, palette.accent.opacity(palette.isDarkCanvas ? 0.14 : 0.08)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    }
+                }
+            }
+            .overlay {
+                switch palette.surfaceStyle {
+                case .softElevated:
+                    EmptyView()
+                case .outlinedMinimal:
+                    shape.stroke(palette.cardBorder, lineWidth: 1.3)
+                case .liquidGlass:
+                    shape.stroke(Color.white.opacity(palette.isDarkCanvas ? 0.18 : 0.65), lineWidth: 1)
+                case .warmPaper, .tintedGradient:
+                    shape.stroke(palette.cardBorder, lineWidth: 1)
+                }
+            }
+            .shadow(
+                color: palette.surfaceStyle == .outlinedMinimal ? .clear : palette.shadowColor.opacity(shadowAlpha),
+                radius: palette.surfaceStyle == .softElevated ? 18 : 13,
+                x: 0,
+                y: palette.surfaceStyle == .softElevated ? 9 : 6
+            )
+    }
+}
+
+struct DogWalkCanvasBackgroundModifier: ViewModifier {
+    let palette: DogWalkThemePalette
 
     func body(content: Content) -> some View {
         content
-            .padding(padding)
-            .background(palette.card, in: RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
-                    .stroke(palette.cardBorder, lineWidth: 1)
-            )
-            .shadow(color: palette.shadowColor, radius: 14, x: 0, y: 6)
+            .fontDesign(palette.fontDesign)
+            .background {
+                if let end = palette.canvasGradientEnd {
+                    LinearGradient(
+                        colors: [palette.canvas, end],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea()
+                } else {
+                    palette.canvas.ignoresSafeArea()
+                }
+            }
     }
 }
 
 extension View {
-    func warmCard(_ palette: DogWalkThemePalette, padding: CGFloat = 16) -> some View {
-        modifier(WarmCardModifier(palette: palette, padding: padding))
+    func warmCard(_ palette: DogWalkThemePalette, padding: CGFloat? = nil, customBackground: Color? = nil) -> some View {
+        modifier(WarmCardModifier(palette: palette, padding: padding, customBackground: customBackground))
+    }
+
+    func dogWalkCanvas(_ palette: DogWalkThemePalette) -> some View {
+        modifier(DogWalkCanvasBackgroundModifier(palette: palette))
     }
 }
 
@@ -211,13 +383,21 @@ struct WarmRingGauge: View {
 
             VStack(spacing: 1) {
                 Text(primaryValue)
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .font(.system(.title2, design: .rounded, weight: .bold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Text(unitLabel)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
+            .padding(.horizontal, 12)
         }
         .frame(width: size, height: size)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("今日遛狗时长进度")
+        .accessibilityValue("\(primaryValue) \(unitLabel)，已完成 \(Int((min(1, max(0, progress)) * 100).rounded()))%")
     }
 }

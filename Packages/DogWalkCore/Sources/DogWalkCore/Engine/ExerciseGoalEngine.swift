@@ -57,7 +57,7 @@ public enum SessionCapStatus: Equatable, Sendable {
 public enum ExerciseGoalEngine {
     public static func ageInfo(birthday: Date?, referenceDate: Date = .now) -> DogAgeInfo? {
         guard let birthday else { return nil }
-        let calendar = Calendar(identifier: .gregorian)
+        let calendar = ChineseFormat.calendar
         let days = max(0, calendar.dateComponents([.day], from: birthday, to: referenceDate).day ?? 0)
         let weeks = days / 7
         let months = max(1, calendar.dateComponents([.month], from: birthday, to: referenceDate).month ?? (days / 30))
@@ -79,16 +79,19 @@ public enum ExerciseGoalEngine {
         let stage = socializationStage(birthday: dog.birthday, referenceDate: referenceDate)
 
         if let age, age.months < dog.energyLevel.puppyProtectionMonths {
-            // 经验法则：每月龄 5 分钟 / 次，每天最多 2 次，下限不低于 10 分钟便于出门。
-            let computedCap = max(10, age.months * 5)
+            // 经验法则：每月龄 5 分钟 / 次，每天约 2 次；单次下限 10 分钟，且受同品种成犬目标封顶（避免大月龄幼犬反超成犬目标）。
+            let adultDaily = dog.energyLevel.defaultAdultDailyMinutes
+            let adultHalfCap = max(10, adultDaily / 2)
+            let computedCap = min(adultHalfCap, max(10, age.months * 5))
             let cap = dog.customPuppyCapMinutes ?? computedCap
-            let daily = dog.customDailyGoalMinutes ?? (cap * 2)
+            let computedDaily = min(adultDaily, cap * 2)
+            let daily = dog.customDailyGoalMinutes ?? computedDaily
             return ExerciseGuidance(
                 isPuppyProtectionMode: true,
                 singleWalkCapMinutes: cap,
                 dailyGoalMinutes: daily,
                 suggestedSessionsPerDay: 2,
-                explanation: "幼犬保护模式（\(age.displayText)）：按每月龄 5 分钟参考，建议单次不超过 \(cap) 分钟、每日约 2 次，防止关节过载或过度兴奋。",
+                explanation: "幼犬保护模式（\(age.displayText)）：按每月龄 5 分钟且不超过成犬目标参考，建议单次不超过 \(cap) 分钟、每日累计约 \(daily) 分钟，防止关节过载或过度兴奋。",
                 age: age,
                 socializationStage: stage
             )
