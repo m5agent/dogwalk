@@ -2,5 +2,10 @@
 DerivedData/
 .derived/
 build/
+.build/
+.swiftpm/
 *.xcuserstate
 xcuserdata/
+__pycache__/
+*.pyc
+

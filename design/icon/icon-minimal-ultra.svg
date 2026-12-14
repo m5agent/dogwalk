@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!--
+    带狗去 (DogWalk) — Minimalist Option 2: Apple Watch Ultra Titanium-Dark + International Orange
+    Pure geometric vector SVG (1024x1024, Opaque, Full-Bleed, 3 clean Icon Composer layers):
+      1. background - Matte dark titanium-slate gradient with subtle warm glow
+      2. route      - Clean minimal GPS path sweeping to the pin
+      3. pin-paw    - Bold International Orange location pin + crisp white optical paw
+  -->
+  <defs>
+    <linearGradient id="bgUltra" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#252A34"/>
+      <stop offset="55%" stop-color="#171A21"/>
+      <stop offset="100%" stop-color="#0E1015"/>
+    </linearGradient>
+    <radialGradient id="ultraGlow" cx="0.5" cy="0.42" r="0.48">
+      <stop offset="0%" stop-color="#FF6B2B" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#FF6B2B" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#0E1015" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="pinOrange" x1="0.25" y1="0" x2="0.75" y2="1">
+      <stop offset="0%" stop-color="#FF8C42"/>
+      <stop offset="48%" stop-color="#FF6422"/>
+      <stop offset="100%" stop-color="#E04312"/>
+    </linearGradient>
+
+    <linearGradient id="pawPure" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+
+    <linearGradient id="routeLight" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+
+    <filter id="orangeShadow" x="-20%" y="-16%" width="140%" height="142%">
+      <feDropShadow dx="0" dy="22" stdDeviation="26" flood-color="#000000" flood-opacity="0.52"/>
+    </filter>
+    <filter id="pawLift" x="-16%" y="-16%" width="132%" height="132%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#8A2104" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <!-- 1. BACKGROUND -->
+  <g id="background">
+    <rect width="1024" height="1024" fill="url(#bgUltra)"/>
+    <rect width="1024" height="1024" fill="url(#ultraGlow)"/>
+  </g>
+
+  <!-- 2. MINIMAL GPS ROUTE -->
+  <g id="route">
+    <!-- Subtle continuing dotted trail to the right -->
+    <path d="M 552 824 C 630 804, 710 862, 822 828"
+          fill="none" stroke="#94A3B8" stroke-width="16" stroke-linecap="round" stroke-dasharray="2 42" opacity="0.34"/>
+    <!-- Clean crisp white GPS trail leading to pin tip -->
+    <path d="M 196 862 C 282 886, 336 786, 424 812 C 464 824, 488 832, 512 824"
+          fill="none" stroke="url(#routeLight)" stroke-width="24" stroke-linecap="round"/>
+    <!-- Start waypoint ring -->
+    <circle cx="196" cy="862" r="28" fill="#171A21" stroke="#FFFFFF" stroke-width="12"/>
+    <circle cx="196" cy="862" r="9" fill="#FF6B2B"/>
+  </g>
+
+  <!-- 3. INTERNATIONAL ORANGE PIN + CRISP WHITE PAW -->
+  <g id="pin-paw" filter="url(#orangeShadow)">
+    <path d="M 512 142
+             A 254 254 0 0 1 732 523
+             C 666 638, 578 734, 528 794
+             C 519 805, 505 805, 496 794
+             C 446 734, 358 638, 292 523
+             A 254 254 0 0 1 512 142 Z"
+          fill="url(#pinOrange)"/>
+    <!-- Crisp inner highlight arc along top rim of pin -->
+    <path d="M 326 244 A 244 244 0 0 1 698 244"
+          fill="none" stroke="#FFC799" stroke-width="4" stroke-linecap="round" opacity="0.45"/>
+
+    <g id="paw" fill="url(#pawPure)" filter="url(#pawLift)" transform="translate(0 -12)">
+      <path d="M 512 396
+               C 554 396, 594 446, 594 492
+               C 594 528, 566 544, 540 538
+               C 526 535, 519 531, 512 531
+               C 505 531, 498 535, 484 538
+               C 458 544, 430 528, 430 492
+               C 430 446, 470 396, 512 396 Z"/>
+      <ellipse cx="464" cy="322" rx="31" ry="43" transform="rotate(-11 464 322)"/>
+      <ellipse cx="560" cy="322" rx="31" ry="43" transform="rotate(11 560 322)"/>
+      <ellipse cx="388" cy="388" rx="28" ry="38" transform="rotate(-27 388 388)"/>
+      <ellipse cx="636" cy="388" rx="28" ry="38" transform="rotate(27 636 388)"/>
+    </g>
+  </g>
+</svg>

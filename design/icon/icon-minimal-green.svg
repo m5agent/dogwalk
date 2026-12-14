@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!--
+    带狗去 (DogWalk) — Minimalist Option 1: Emerald Outdoor Pin + Paw + Route
+    Pure geometric vector SVG (1024x1024, Opaque, Full-Bleed, 3 clean Icon Composer layers):
+      1. background - Clean outdoor emerald gradient
+      2. route      - Single crisp walking trail + start waypoint
+      3. pin-paw    - Mathematically tangent location pin with optical paw negative space
+  -->
+  <defs>
+    <linearGradient id="bgGreen" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#30C07C"/>
+      <stop offset="52%" stop-color="#1E9B63"/>
+      <stop offset="100%" stop-color="#137349"/>
+    </linearGradient>
+    <radialGradient id="topSheen" cx="0.5" cy="0.12" r="0.65">
+      <stop offset="0%" stop-color="#A7F3D0" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#1E9B63" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="pinWhite" x1="0.3" y1="0" x2="0.7" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="78%" stop-color="#F6FAF7"/>
+      <stop offset="100%" stop-color="#E4EFE8"/>
+    </linearGradient>
+
+    <linearGradient id="pawGreen" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#22A46A"/>
+      <stop offset="100%" stop-color="#14764B"/>
+    </linearGradient>
+
+    <linearGradient id="trailAmber" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFB15E"/>
+      <stop offset="100%" stop-color="#FF6B2B"/>
+    </linearGradient>
+
+    <filter id="pinElevation" x="-18%" y="-14%" width="136%" height="138%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#083B25" flood-opacity="0.30"/>
+    </filter>
+    <filter id="routeElevation" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#083B25" flood-opacity="0.26"/>
+    </filter>
+  </defs>
+
+  <!-- 1. BACKGROUND -->
+  <g id="background">
+    <rect width="1024" height="1024" fill="url(#bgGreen)"/>
+    <rect width="1024" height="1024" fill="url(#topSheen)"/>
+  </g>
+
+  <!-- 2. MINIMAL WALKING ROUTE -->
+  <g id="route" filter="url(#routeElevation)">
+    <!-- Subtle trail shadow line continuing gently to right -->
+    <path d="M 548 824 C 626 804, 706 862, 818 828"
+          fill="none" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" stroke-dasharray="2 42" opacity="0.34"/>
+    <!-- Clean white-cased route curve from bottom-left waypoint to pin tip -->
+    <path d="M 196 862 C 282 886, 336 786, 424 812 C 464 824, 488 832, 512 824"
+          fill="none" stroke="#FFFFFF" stroke-width="34" stroke-linecap="round" opacity="0.95"/>
+    <path d="M 196 862 C 282 886, 336 786, 424 812 C 464 824, 488 832, 512 824"
+          fill="none" stroke="url(#trailAmber)" stroke-width="20" stroke-linecap="round"/>
+    <!-- Start waypoint ring -->
+    <circle cx="196" cy="862" r="30" fill="#FFFFFF"/>
+    <circle cx="196" cy="862" r="15" fill="#FF7332"/>
+  </g>
+
+  <!-- 3. GEOMETRIC PIN + PAW MARK -->
+  <g id="pin-paw" filter="url(#pinElevation)">
+    <!-- Mathematically smooth teardrop pin (head center 512,396, R=254, tip 512,806) -->
+    <path d="M 512 142
+             A 254 254 0 0 1 732 523
+             C 666 638, 578 734, 528 794
+             C 519 805, 505 805, 496 794
+             C 446 734, 358 638, 292 523
+             A 254 254 0 0 1 512 142 Z"
+          fill="url(#pinWhite)"/>
+
+    <!-- Optical golden-ratio dog paw mark (optically centered in pin head) -->
+    <g id="paw" fill="url(#pawGreen)" transform="translate(0 -12)">
+      <!-- Main pad: sculpted soft rounded heart-bean -->
+      <path d="M 512 396
+               C 554 396, 594 446, 594 492
+               C 594 528, 566 544, 540 538
+               C 526 535, 519 531, 512 531
+               C 505 531, 498 535, 484 538
+               C 458 544, 430 528, 430 492
+               C 430 446, 470 396, 512 396 Z"/>
+      <!-- 4 balanced oval toe pads -->
+      <ellipse cx="464" cy="322" rx="31" ry="43" transform="rotate(-11 464 322)"/>
+      <ellipse cx="560" cy="322" rx="31" ry="43" transform="rotate(11 560 322)"/>
+      <ellipse cx="388" cy="388" rx="28" ry="38" transform="rotate(-27 388 388)"/>
+      <ellipse cx="636" cy="388" rx="28" ry="38" transform="rotate(27 636 388)"/>
+    </g>
+  </g>
+</svg>

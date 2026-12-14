@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>带狗去</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>读取 Apple 健康（HealthKit）中的心率与步行数据，仅在本机展示参考。</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>将 Apple Watch 上记录的遛狗步行训练与 GPS 路线写入 Apple 健康（HealthKit）。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>在 Apple Watch 上独立记录遛狗 GPS 轨迹与排泄打点位置。</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>workout-processing</string>
+		<string>location</string>
+	</array>
+	<key>WKApplication</key>
+	<true/>
+	<key>WKCompanionAppBundleIdentifier</key>
+	<string>com.yunxuanwu.dogwalk</string>
+	<key>WKRunsIndependentlyOfCompanionApp</key>
+	<true/>
+</dict>
+</plist>
