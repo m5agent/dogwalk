@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   mobile:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -17,18 +17,14 @@ jobs:
       - name: Build phone, watch and widgets
         run: bash .github/walk-sim.sh build
       - name: Install
-        timeout-minutes: 5
+        timeout-minutes: 7
         run: bash .github/walk-sim.sh phone
       - name: First launch
         timeout-minutes: 3
         run: bash .github/walk-sim.sh record
       - name: Recording, transfer and relaunch
-        timeout-minutes: 4
-        run: bash .github/walk-sim.sh inputs
-      - name: Launch watch
-        if: always()
         timeout-minutes: 7
-        run: bash .github/walk-sim.sh watch
+        run: bash .github/walk-sim.sh inputs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

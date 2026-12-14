@@ -15,6 +15,7 @@ if [ "$1" = prepare ]; then
   exit
 fi
 if [ "$1" = build ]; then
+python3 .github/feed-inputs.py
 phone=$(device iOS iPhone)
 watch=$(device watchOS Apple)
 test -n "$phone"
@@ -28,11 +29,9 @@ watch=$(device watchOS Apple)
 app="$RUNNER_TEMP/dw/Build/Products/Debug-iphonesimulator/DogWalk.app"
 id=com.yunxuanwu.dogwalk
 if [ "$1" = phone ]; then
-if [ "$1" = phone ]; then
   echo "Waiting for iOS"
   xcrun simctl bootstatus "$phone" -b | tail -8
   echo "Installing"
-fi
 xcrun simctl install "$phone" "$app"
 xcrun simctl privacy "$phone" grant location "$id" || true
 echo "Installed"
@@ -48,21 +47,32 @@ exit
 fi
 if [ "$1" = inputs ]; then
 snap() { sleep 7; xcrun simctl io "$phone" screenshot "observations/$1.png"; }
-xcrun simctl openurl "$phone" dogwalk://start
-sleep 5
-xcrun simctl openurl "$phone" dogwalk://pee
-xcrun simctl openurl "$phone" dogwalk://poop
+xcrun simctl launch --terminate-running-process "$phone" "$id" --exercise-recorder -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
+appdata=$(xcrun simctl get_app_container "$phone" "$id" data)
+draft="$appdata/Library/Application Support/DogWalkRuntime/active_walk_checkpoint.json"
+for tick in {1..45}; do
+    if [ -f "$draft" ] && python3 -c 'import json,sys; assert len(json.load(open(sys.argv[1]))["events"])==2' "$draft" 2>/dev/null; then
+        echo "Active checkpoint has two events"
+        break
+    fi
+    sleep 2
+done
 snap active
 echo "Three user actions sent"
 appdata=$(xcrun simctl get_app_container "$phone" "$id" data)
-if test -f "$appdata/Library/Application Support/active_walk_checkpoint.json"; then echo "active checkpoint present"; fi
+test -f "$draft"
 xcrun simctl terminate "$phone" "$id"
 xcrun simctl launch "$phone" "$id"
+for tick in {1..30}; do
+    if [ ! -f "$draft" ]; then break; fi
+    sleep 2
+done
 snap recovered
 xcrun simctl terminate "$phone" "$id"
 python3 .github/count_records.py "$appdata" > observations/recovery.json
 cat observations/recovery.json
 xcrun simctl launch "$phone" "$id"
+sleep 5
 snap second-reopen
 xcrun simctl terminate "$phone" "$id"
 python3 .github/count_records.py "$appdata" > observations/second.json
@@ -72,6 +82,13 @@ snap home
 xcrun simctl launch --terminate-running-process "$phone" "$id" --store-demo-fixtures --demo-tab=dogs --demo-dog=puppy
 snap puppy
 xcrun simctl shutdown "$phone" || true
+python3 - <<'TEST'
+import json
+for file in ('recovery','second'):
+    rows=json.load(open('observations/'+file+'.json'))
+    assert len(rows)==1 and rows[0]==dict(ZDOGENTITY=1,ZWALKENTITY=1,ZWALKEVENTENTITY=2,events_linked_to_walk=2,events_linked_to_dog=2), rows
+print("Restored a single walk, one profile and two linked events, unchanged on second launch")
+TEST
 elif [ "$1" = watch ]; then
   test -n "$watch"
   xcrun simctl boot "$watch" || true
