@@ -12,12 +12,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Build phone, watch and widgets
+        timeout-minutes: 12
+        run: bash .github/walk-sim.sh build
       - name: Start iPhone Simulator
         run: bash .github/walk-sim.sh prepare
-      - name: Build phone, watch and widgets
-        run: bash .github/walk-sim.sh build
       - name: Install
-        timeout-minutes: 7
+        timeout-minutes: 10
         run: bash .github/walk-sim.sh phone
       - name: First launch
         timeout-minutes: 3
