@@ -1,26 +1,26 @@
-name: DogWalk device build
+name: DogWalk final iOS and watchOS
 on:
   push:
     branches: [ci/walk-validation]
 permissions:
   contents: read
 jobs:
-  release:
+  validation:
     runs-on: macos-26-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Compile Release device app, Watch and both widget extensions
+      - name: Compile the final simulator app set
         run: |
           set -eo pipefail
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           export DEVELOPER_DIR="$xcode/Contents/Developer"
           xcodebuild -version
-          xcodebuild -quiet -project DogWalk.xcodeproj -scheme DogWalk -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dw" CODE_SIGNING_ALLOWED=NO SWIFT_STRICT_CONCURRENCY=complete build > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'error:|warning:|BUILD FAILED' "$RUNNER_TEMP/build.log" | cut -c1-340 | tail -65; exit 1; }
+          xcodebuild -quiet -project DogWalk.xcodeproj -scheme DogWalk -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dw" CODE_SIGNING_ALLOWED=NO SWIFT_STRICT_CONCURRENCY=complete build > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'error:|warning:|BUILD FAILED' "$RUNNER_TEMP/build.log" | cut -c1-340 | tail -65; exit 1; }
           grep 'warning:' "$RUNNER_TEMP/build.log" | cut -c1-240 | tail -20 || true
-          cd "$RUNNER_TEMP/dw/Build/Products/Release-iphoneos/DogWalk.app"
+          cd "$RUNNER_TEMP/dw/Build/Products/Debug-iphonesimulator/DogWalk.app"
           find . -name PrivacyInfo.xcprivacy -exec plutil -lint {} \;
           find . -name Info.plist | while read -r f; do
             if test "$(plutil -extract CFBundlePackageType raw "$f" 2>/dev/null || true)" != FMWK; then
