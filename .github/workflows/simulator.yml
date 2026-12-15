@@ -6,14 +6,14 @@ permissions:
   contents: read
 jobs:
   app:
-    runs-on: macos-26-intel
-    timeout-minutes: 45
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Build all simulator targets
-        timeout-minutes: 21
+        timeout-minutes: 26
         run: bash .github/walk-sim.sh build
       - name: Run synthetic screens
         timeout-minutes: 26

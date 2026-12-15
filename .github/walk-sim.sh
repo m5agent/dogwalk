@@ -12,8 +12,7 @@ if [ "$1" = build ]; then
 phone=$(device iOS iPhone)
 watch=$(device watchOS Apple)
 test -n "$phone"
-xcrun simctl boot "$phone" || true
-xcodebuild -quiet -project DogWalk.xcodeproj -scheme DogWalk -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dw" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'error:|warning:|BUILD FAILED' "$RUNNER_TEMP/build.log" | cut -c1-340 | tail -70; exit 1; }
+xcodebuild -quiet -project DogWalk.xcodeproj -scheme DogWalk -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dw" CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'error:|warning:|BUILD FAILED' "$RUNNER_TEMP/build.log" | cut -c1-340 | tail -70; exit 1; }
 echo "iOS build complete"
 exit
 fi
@@ -23,6 +22,7 @@ watch=$(device watchOS Apple)
 app="$RUNNER_TEMP/dw/Build/Products/Debug-iphonesimulator/DogWalk.app"
 id=com.yunxuanwu.dogwalk
 if [ "$1" = phone ]; then
+  xcrun simctl boot "$phone" || true
   xcrun simctl bootstatus "$phone" -b | tail -6
   xcrun simctl install "$phone" "$app"
   xcrun simctl privacy "$phone" grant location "$id" || true
