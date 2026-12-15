@@ -1,31 +1,26 @@
-name: DogWalk device build
+name: Dashboard and map snapshots
 on:
   push:
     branches: [ci/walk-validation]
 permissions:
   contents: read
 jobs:
-  release:
-    runs-on: macos-26-intel
-    timeout-minutes: 25
+  app:
+    runs-on: macos-26
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Compile Release device app, Watch and both widget extensions
-        run: |
-          set -eo pipefail
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          export DEVELOPER_DIR="$xcode/Contents/Developer"
-          xcodebuild -version
-          xcodebuild -quiet -project DogWalk.xcodeproj -scheme DogWalk -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dw" CODE_SIGNING_ALLOWED=NO SWIFT_STRICT_CONCURRENCY=complete build > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'error:|warning:|BUILD FAILED' "$RUNNER_TEMP/build.log" | cut -c1-340 | tail -65; exit 1; }
-          grep 'warning:' "$RUNNER_TEMP/build.log" | cut -c1-240 | tail -20 || true
-          cd "$RUNNER_TEMP/dw/Build/Products/Release-iphoneos/DogWalk.app"
-          find . -name PrivacyInfo.xcprivacy -exec plutil -lint {} \;
-          find . -name Info.plist | while read -r f; do
-            if test "$(plutil -extract CFBundlePackageType raw "$f" 2>/dev/null || true)" != FMWK; then
-              echo "$f"
-              plutil -extract DTSDKName raw "$f" || true
-            fi
-          done
-          find . -type f -perm -111 -exec shasum -a 256 {} \;
+      - name: Build all simulator targets
+        timeout-minutes: 15
+        run: bash .github/walk-sim.sh build
+      - name: Run synthetic screens
+        timeout-minutes: 18
+        run: bash .github/walk-sim.sh phone
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-screens
+          path: observations/
+          retention-days: 7
