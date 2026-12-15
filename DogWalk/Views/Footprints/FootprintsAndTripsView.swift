@@ -20,6 +20,7 @@ struct FootprintsAndTripsView: View {
     @Environment(WalkSessionManager.self) private var session
 
     @Query(sort: \WalkEntity.startDate, order: .reverse) private var walks: [WalkEntity]
+    @Query(sort: \LocalHealthWalkEntity.startDate, order: .reverse) private var localHealthWalks: [LocalHealthWalkEntity]
     @Query(sort: \TripEntity.startDate, order: .reverse) private var trips: [TripEntity]
 
     @State private var mode: Mode = .footprints
@@ -32,6 +33,8 @@ struct FootprintsAndTripsView: View {
     @State private var showCreateTripSheet = false
 
     @State private var cachedClusters: [PlaceCluster] = []
+    @State private var cachedCityCount = 0
+    @State private var cachedDistanceMeters = 0.0
     @State private var cachedTripSuggestions: [TripSuggestion] = []
     @State private var cachedPolylines: [CachedWalkPolyline] = []
 
@@ -45,8 +48,9 @@ struct FootprintsAndTripsView: View {
 
     private var refreshKey: String {
         let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
+        let latestLocal = localHealthWalks.first?.updatedAt.timeIntervalSince1970 ?? 0
         let latestTrip = trips.first?.updatedAt.timeIntervalSince1970 ?? 0
-        return "\(walks.count)-\(latestWalk)-\(trips.count)-\(latestTrip)-\(homeCoordKey)-\(settings.tripDistanceThresholdKm)"
+        return "\(walks.count)-\(latestWalk)-\(localHealthWalks.count)-\(latestLocal)-\(trips.count)-\(latestTrip)-\(homeCoordKey)-\(settings.tripDistanceThresholdKm)"
     }
 
     var body: some View {
@@ -60,7 +64,6 @@ struct FootprintsAndTripsView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(palette.canvas)
 
                 if mode == .footprints {
                     footprintsContent
@@ -68,7 +71,7 @@ struct FootprintsAndTripsView: View {
                     tripsContent
                 }
             }
-            .background(palette.canvas.ignoresSafeArea())
+            .dogWalkCanvas(palette)
             .navigationTitle("足迹与旅行")
             .toolbar {
                 if mode == .trips {
@@ -82,7 +85,7 @@ struct FootprintsAndTripsView: View {
                 }
             }
             .sheet(isPresented: $showCreateTripSheet) {
-                CreateTripSheet(allWalks: walks, existingTrips: trips)
+                CreateTripSheet(allWalks: walks.filter { $0.source != .healthKit }, existingTrips: trips)
             }
             .onChange(of: homeCoordKey) { _, _ in
                 if settings.homeCoordinate != nil {
@@ -90,10 +93,14 @@ struct FootprintsAndTripsView: View {
                 }
             }
             .task(id: refreshKey) {
-                let summaries = walks.map { $0.toSummaryDTO() }
+                // 地图和统计可展示本机健康补录，写入同步库的旅行不能引用这些记录。
+                let tripWalks = walks.filter { $0.source != .healthKit }.map { $0.toSummaryDTO() }
+                let summaries = tripWalks + localHealthWalks.map { $0.toSummaryDTO() }
                 cachedClusters = PlaceClusterEngine.cluster(walks: summaries)
+                cachedCityCount = Set(summaries.compactMap(\.cityName).filter { !$0.isEmpty }).count
+                cachedDistanceMeters = summaries.reduce(0.0) { $0 + $1.distanceMeters }
                 cachedTripSuggestions = PlaceClusterEngine.detectTripSuggestions(
-                    walks: summaries,
+                    walks: tripWalks,
                     existingTrips: trips.map { $0.toDTO() },
                     homeCenter: settings.homeCoordinate,
                     thresholdKm: settings.tripDistanceThresholdKm
@@ -109,6 +116,18 @@ struct FootprintsAndTripsView: View {
                         ))
                     }
                     if lines.count >= 60 { break }
+                }
+                if lines.count < 60 {
+                    for localWalk in localHealthWalks where localWalk.hasRoute {
+                        let sampled = GeoMath.downsample(points: localWalk.routePoints, maxPoints: 80)
+                        if sampled.count > 1 {
+                            lines.append(CachedWalkPolyline(
+                                id: localWalk.id,
+                                coords: sampled.map(\.mapDisplayCoordinate)
+                            ))
+                        }
+                        if lines.count >= 60 { break }
+                    }
                 }
                 cachedPolylines = lines
                 if !hasAppliedInitialCamera {
@@ -317,6 +336,12 @@ struct FootprintsAndTripsView: View {
                     if locating, status != .notDetermined { requestNearby() }
                 }
                 .onChange(of: session.latestLocation) { _, _ in showNearbyIfReady() }
+                .onChange(of: session.lastLocationErrorDate) { _, _ in
+                    if locating {
+                        locating = false
+                        locationMessage = "暂时无法定位，请检查定位权限或稍后再试。"
+                    }
+                }
                 .task(id: locating && session.locationAuthStatus != .notDetermined) {
                     guard locating, session.locationAuthStatus != .notDetermined else { return }
                     try? await Task.sleep(for: .seconds(12))
@@ -338,10 +363,8 @@ struct FootprintsAndTripsView: View {
 
                 HStack(spacing: 10) {
                     footprintMetric(title: "去过地点", value: "\(cachedClusters.count) 处", icon: "mappin.and.ellipse")
-                    let cities = Set(walks.compactMap { $0.cityName?.isEmpty == false ? $0.cityName : nil })
-                    footprintMetric(title: "解锁城市", value: "\(cities.count) 座", icon: "building.2")
-                    let totalKm = walks.reduce(0.0) { $0 + $1.distanceMeters }
-                    footprintMetric(title: "累计里程", value: ChineseFormat.distance(totalKm), icon: "figure.walk")
+                    footprintMetric(title: "解锁城市", value: "\(cachedCityCount) 座", icon: "building.2")
+                    footprintMetric(title: "累计里程", value: ChineseFormat.distance(cachedDistanceMeters), icon: "figure.walk")
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -520,13 +543,13 @@ struct FootprintsAndTripsView: View {
 private struct PlaceSocialRecap: View {
     let place: PlaceCluster
     let palette: DogWalkThemePalette
-    @Query(filter: #Predicate<WalkEventEntity> { $0.typeRaw == "social" && $0.walkID != nil })
-    private var events: [WalkEventEntity]
+    @Query private var allEvents: [WalkEventEntity]
     @Query private var items: [SocialItemEntity]
     @Query private var dogs: [DogEntity]
 
     var body: some View {
-        let nearby = PlaceClusterEngine.recentSocialEvents(for: place, events: events.map { $0.toDTO() })
+        let socialEvents = allEvents.filter { $0.typeRaw == "social" && $0.walkID != nil }
+        let nearby = PlaceClusterEngine.recentSocialEvents(for: place, events: socialEvents.map { $0.toDTO() })
         if !nearby.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text("\(place.title) · 最近的社会化接触")
@@ -536,7 +559,9 @@ private struct PlaceSocialRecap: View {
                     .foregroundStyle(palette.secondaryText)
                 ForEach(nearby) { event in
                     let title = items.first { $0.id == event.socialItemID }?.title ?? event.note ?? "社会化接触"
-                    let dog = dogs.first { $0.id == event.dogID }?.name
+                    let dog: String? = event.dogID.map { id in
+                        dogs.first { $0.id == id }?.name ?? "历史档案"
+                    }
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(title).font(.subheadline).lineLimit(2)
@@ -615,7 +640,7 @@ struct CreateTripSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("旅行信息") {
                     TextField("标题（如：惠州海边周末）", text: $title)
                     TextField("目的地城市（如：惠州市）", text: $city)

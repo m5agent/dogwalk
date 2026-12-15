@@ -6,29 +6,27 @@ permissions:
   contents: read
 jobs:
   mobile:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [phone, watch]
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build phone, watch and widgets
-        timeout-minutes: 12
+      - name: Build all simulator targets
+        timeout-minutes: 16
         run: bash .github/walk-sim.sh build
-      - name: Start iPhone Simulator
-        run: bash .github/walk-sim.sh prepare
-      - name: Install
-        timeout-minutes: 10
-        run: bash .github/walk-sim.sh phone
-      - name: First launch
-        timeout-minutes: 3
-        run: bash .github/walk-sim.sh record
-      - name: Recording, transfer and relaunch
-        timeout-minutes: 7
-        run: bash .github/walk-sim.sh inputs
+      - name: Run synthetic screens
+        timeout-minutes: 25
+        run: bash .github/walk-sim.sh $USE_DEVICE
+        env:
+          USE_DEVICE: ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: synthetic-observations
+          name: ${{ matrix.target }}-screens
           path: observations/
           retention-days: 5

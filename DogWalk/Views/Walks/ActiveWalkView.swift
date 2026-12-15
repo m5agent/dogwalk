@@ -33,11 +33,25 @@ struct ActiveWalkView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let notice = session.recordingNotice {
-                    Label(notice, systemImage: "info.circle")
-                        .font(.footnote)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(palette.card)
+                    HStack(spacing: 8) {
+                        Label(notice, systemImage: "info.circle")
+                            .font(.footnote)
+                        Spacer()
+                        if session.activeSource == .watch {
+                            Button("退出手机同步") {
+                                Task {
+                                    await session.detachWatchMirror()
+                                    dismiss()
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.card)
                 }
                 if isLocationDenied {
                     locationDeniedBanner
@@ -50,7 +64,7 @@ struct ActiveWalkView: View {
                 )
                 controlsPanel
             }
-            .background(palette.canvas)
+            .dogWalkCanvas(palette)
             .navigationTitle("遛狗中 · \(session.activeDogName)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -414,23 +428,27 @@ struct QuickSocialPickerSheet: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 6)
 
-                List(filtered) { item in
-                    Button {
-                        onPick(item, reaction)
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Text(item.title)
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text(item.category)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                DogWalkList(embedded: true) {
+                    ForEach(filtered) { item in
+                        Button {
+                            onPick(item, reaction)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(item.title)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text(item.category)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
                 .searchable(text: $searchText, prompt: "搜索遇到的场景或对象")
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .dogWalkPage()
             .navigationTitle("记录社会化接触")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
