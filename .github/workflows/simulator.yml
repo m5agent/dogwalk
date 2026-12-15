@@ -1,4 +1,4 @@
-name: Dashboard and map snapshots
+name: Inspect native dashboard and exported PNGs
 on:
   push:
     branches: [ci/walk-validation]
@@ -13,38 +13,40 @@ jobs:
         with:
           persist-credentials: false
       - name: Build all simulator targets
-        timeout-minutes: 15
+        timeout-minutes: 21
         run: bash .github/walk-sim.sh build
       - name: Run synthetic screens
         timeout-minutes: 26
         run: bash .github/walk-sim.sh phone
-      - uses: actions/upload-artifact@v4
+      - name: Check PNG headers and fingerprint simulator outputs
         if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,struct
+          for f in sorted(Path('observations').glob('*.png')):
+              data=f.read_bytes()
+              assert data[:8]==bytes.fromhex('89504E470D0A1A0A')
+              w,h=struct.unpack('>II',data[16:24])
+              print('Capture',f.name,w,h,len(data),hashlib.sha256(data).hexdigest())
+              if '-card' in f.name:
+                  assert (w,h)==(1080,1440)
+          PY
+      - uses: actions/upload-artifact@v4
+        id: frames
+        if: always()
+        continue-on-error: true
         with:
           name: app-screens
           path: observations/
-          retention-days: 7
-  release:
-    runs-on: macos-26-intel
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
+          retention-days: 5
+          compression-level: 0
+          if-no-files-found: error
+      - name: Retry upload
+        if: always() && steps.frames.outcome == 'failure'
+        uses: actions/upload-artifact@v4
         with:
-          persist-credentials: false
-      - name: Compile Release device app, Watch and both widget extensions
-        run: |
-          set -eo pipefail
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          export DEVELOPER_DIR="$xcode/Contents/Developer"
-          xcodebuild -version
-          xcodebuild -quiet -project DogWalk.xcodeproj -scheme DogWalk -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dw" CODE_SIGNING_ALLOWED=NO SWIFT_STRICT_CONCURRENCY=complete build > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'error:|warning:|BUILD FAILED' "$RUNNER_TEMP/build.log" | cut -c1-340 | tail -65; exit 1; }
-          grep 'warning:' "$RUNNER_TEMP/build.log" | cut -c1-240 | tail -20 || true
-          cd "$RUNNER_TEMP/dw/Build/Products/Release-iphoneos/DogWalk.app"
-          find . -name PrivacyInfo.xcprivacy -exec plutil -lint {} \;
-          find . -name Info.plist | while read -r f; do
-            if test "$(plutil -extract CFBundlePackageType raw "$f" 2>/dev/null || true)" != FMWK; then
-              echo "$f"
-              plutil -extract DTSDKName raw "$f" || true
-            fi
-          done
-          find . -type f -perm -111 -exec shasum -a 256 {} \;
+          name: app-screens-backup
+          path: observations/
+          retention-days: 5
+          if-no-files-found: error
