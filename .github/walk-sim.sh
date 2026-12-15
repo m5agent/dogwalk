@@ -26,37 +26,35 @@ if [ "$1" = phone ]; then
   xcrun simctl bootstatus "$phone" -b | tail -6
   xcrun simctl install "$phone" "$app"
   xcrun simctl privacy "$phone" grant location "$id" || true
+  xcrun simctl status_bar "$phone" override --time 09:41 --batteryState charged --batteryLevel 100 || true
   snap() {
     local name="$1"; shift
-    echo "Capture $name"
-    xcrun simctl launch --terminate-running-process "$phone" "$id" --store-demo-fixtures -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN "$@"
-    sleep 10
-    xcrun simctl io "$phone" screenshot "observations/$name.png"
+    echo "Start $name"
+    xcrun simctl launch --terminate-running-process "$phone" "$id" --store-demo-fixtures "$@" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
+    sleep 12
+    local shot="observations/$name.png"
+    for take in 1 2 3 4 5 6; do
+      xcrun simctl io "$phone" screenshot "$shot" >/dev/null
+      bytes=$(stat -f%z "$shot")
+      if [ "$bytes" -gt 102400 ]; then
+        echo "$name first populated frame $take bytes=$bytes"
+        cp "$shot" "$RUNNER_TEMP/first.png"
+        sleep 8
+        xcrun simctl io "$phone" screenshot "$shot"
+        if [ "$(stat -f%z "$shot")" -lt 102400 ]; then cp "$RUNNER_TEMP/first.png" "$shot"; fi
+        return
+      fi
+      echo "$name frame $take bytes=$bytes still waiting"
+      sleep 6
+    done
   }
-  snap settings --demo-tab=settings
   snap home
-  snap dogs --demo-tab=dogs
+  snap dogs --demo-tab=dogs --demo-dog=puppy
   snap footprints --demo-tab=footprints
-  snap settings-return --demo-tab=settings
   snap theme --demo-screen=themeDesigner
   snap import --demo-screen=themeImport
-  snap matcha --demo-theme=matcha --demo-tab=settings
-  xcrun simctl ui "$phone" appearance dark
-  snap dark --demo-tab=settings
-  snap dark-home
+  snap settings --demo-tab=settings
+  snap stats --demo-screen=stats
+  snap active --demo-screen=activeWalk
   xcrun simctl shutdown "$phone"
-elif [ "$1" = watch ]; then
-  test -n "$watch"
-  xcrun simctl boot "$watch" || true
-  xcrun simctl bootstatus "$watch" -b | tail -6
-  watchapp=$(find "$app/Watch" -maxdepth 1 -name "*.app" | head -1)
-  test -n "$watchapp"
-  xcrun simctl install "$watch" "$watchapp"
-  for shot in status details controls active; do
-    args="--store-demo-watch=$shot"
-    if [ "$shot" = details ]; then args="--store-demo-watch=status --demo-watch-details"; fi
-    xcrun simctl launch --terminate-running-process "$watch" "$id.watchkitapp" $args
-    sleep 12
-    xcrun simctl io "$watch" screenshot "observations/watch-$shot.png"
-  done
 fi
